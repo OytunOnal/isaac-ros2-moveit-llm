@@ -31,14 +31,13 @@ panda_arm_controller:
       - panda_joint7
     # ISAAC: the stock config sets no goal tolerance, so the controller reports success when its own
     # trajectory ends, wherever the arm is. In Isaac the arm was then up to 0.08 rad behind. Now it
-    # reports success only once every joint is within 2 mrad of the goal (about 1 mm at the hand)
-    # and has stopped, and fails if that takes longer than goal_time (s, sim time) after the
-    # trajectory ends. This holds only with gravity compensation on (isaac/setup_scene.py): without
-    # it the shoulder and elbow sag up to 5 mrad and never get inside 2.
+    # reports success only once every joint is within 2 mrad of the goal (about 1 mm at the hand),
+    # and fails if that takes longer than goal_time (s, sim time) after the trajectory ends. This
+    # holds only with gravity compensation on (isaac/setup_scene.py): without it the shoulder and
+    # elbow sag up to 5 mrad and never get inside 2.
     allow_nonzero_velocity_at_trajectory_end: false
     constraints:
-      goal_time: 5.0
-      stopped_velocity_tolerance: 0.01   # rad/s
+      goal_time: 1.0   # s of sim time; the arm settles well inside it when nothing is wrong
       panda_joint1: {goal: 0.002}
       panda_joint2: {goal: 0.002}
       panda_joint3: {goal: 0.002}
@@ -56,10 +55,6 @@ panda_hand_controller:
     # ISAAC: the stock 0.05 s called the fingers stalled before they had started to move (Isaac runs
     # at 0.3-0.8x real time) and withdrew the command, so they never opened. 1 s, in sim time.
     stall_timeout: 1.0
-    # ISAAC: fingers pressing on a cube stand still, but Isaac reports their speed jittering up to
-    # 0.035 m/s (median 0.005, measured). Under the stock 0.001 m/s they never counted as stalled and
-    # closing on a cube never finished.
-    stall_velocity_threshold: 0.05
     # ISAAC: the stock 0.02 m counted fingers half open (0.04 m between them) as open; a 0.05 m cube
     # does not fit between them. 2 mm.
     goal_tolerance: 0.002

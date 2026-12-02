@@ -6,7 +6,7 @@ which creates /Franka on a low table and /ActionGraph. Safe to run again; it put
 
     python isaacsim_send.py --file isaac/setup_scene.py
 
-It does four things:
+It does five things:
   1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's joint
      drives do not, and the shoulder and elbow sagged 1-5 mrad, leaving the hand 1-4 mm from the goal.
      Gravity stays on for everything else in the scene.
@@ -15,8 +15,17 @@ It does four things:
      frame MoveIt plans in) go on /isaac_truth_tf, a topic of their own, so what ROS believes can be
      compared with what is.
   4. Finger commands from /isaac_gripper_commands, a topic of their own (see the URDF xacro).
+  5. Fingers driven one by one. The asset ties the right finger to the left with a PhysX mimic
+     joint. Squeezing a cube, that hard constraint bent the wrist: joint 5 settled 18 mrad off at the
+     fingers' 7.2 N, 5 mrad at 2 N (measured), enough to abort every move with a cube in hand. Made
+     compliant (30 Hz) it bent nothing, but let the left finger push the cube 15 mm off centre; at
+     200 Hz the wrist error came back. So the right finger gets a drive like the left one, and every
+     physics step copies the left finger's target to it. ROS still commands panda_finger_joint1.
 """
+import builtins
+
 import omni.graph.core as og
+from omni.physx import get_physx_interface
 import omni.timeline
 import omni.usd
 from pxr import Gf, PhysxSchema, UsdGeom, UsdPhysics, UsdShade
@@ -38,6 +47,7 @@ CUBE_LAYOUT = {
     'green_cube': ((0.45, 0.25), (0.15, 0.7, 0.25)),
 }
 DROP_HEIGHT = 0.005  # m above the table, so a cube settles onto it instead of starting inside it
+LEFT, RIGHT = 'panda_finger_joint1', 'panda_finger_joint2'
 
 
 def compensate_gravity(stage):
@@ -45,6 +55,34 @@ def compensate_gravity(stage):
     for link in links:
         PhysxSchema.PhysxRigidBodyAPI.Apply(link).CreateDisableGravityAttr(True)
     return len(links)
+
+
+def drive_fingers_one_by_one(stage):
+    """Replace the right finger's mimic joint with a drive like the left finger's (see 5. above)."""
+    left = next(p for p in stage.Traverse() if p.GetName() == LEFT)
+    right = next(p for p in stage.Traverse() if p.GetName() == RIGHT)
+    right.RemoveAPI(PhysxSchema.PhysxMimicJointAPI, 'rotX')
+    source, drive = UsdPhysics.DriveAPI(left, 'linear'), UsdPhysics.DriveAPI.Apply(right, 'linear')
+    for name in ('Stiffness', 'Damping', 'MaxForce', 'Type'):
+        getattr(drive, f'Create{name}Attr')(getattr(source, f'Get{name}Attr')().Get())
+
+
+def mirror_finger_targets():
+    """Every physics step, give the right finger the left finger's position target."""
+    from isaacsim.core.experimental.prims import Articulation
+    state = {}
+
+    def on_step(_dt):
+        if 'arm' not in state:              # the physics views exist only once it is playing
+            state['arm'] = Articulation(ROBOT)
+            names = list(state['arm'].dof_names)
+            state['left'], state['right'] = names.index(LEFT), names.index(RIGHT)
+        targets = state['arm'].get_dof_position_targets().numpy()
+        targets[0][state['right']] = targets[0][state['left']]
+        state['arm'].set_dof_position_targets(targets)
+
+    # Kept on builtins so a rerun replaces the old subscription instead of adding a second one.
+    builtins.franka_finger_mirror = get_physx_interface().subscribe_physics_step_events(on_step)
 
 
 def base_to_world(stage):
@@ -122,9 +160,16 @@ def listen_for_gripper():
 
 
 stage = omni.usd.get_context().get_stage()
+# Edit with the simulation stopped. Deleting rigid bodies while it plays invalidates the physics
+# views that the graph's articulation controllers use ("simulationView was invalidated").
+timeline = omni.timeline.get_timeline_interface()
+timeline.stop()
 count = compensate_gravity(stage)
+if stage.GetPrimAtPath(f'{ROBOT}/panda_hand/{RIGHT}').HasAPI(PhysxSchema.PhysxMimicJointAPI, 'rotX'):
+    drive_fingers_one_by_one(stage)
+mirror_finger_targets()
 cubes = place_cubes(stage)
 publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for name in cubes])
 listen_for_gripper()
-omni.timeline.get_timeline_interface().play()   # adding rigid bodies stops the simulation
+timeline.play()
 print(f'Gravity off on {count} arm links; cubes {", ".join(cubes)}; true poses on /{TRUTH_TOPIC}')

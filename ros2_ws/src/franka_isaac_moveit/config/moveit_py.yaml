@@ -1,5 +1,5 @@
-# MoveItPy settings for pick_place: a planning scene of its own, OMPL for free moves and Pilz LIN for the
-# straight vertical approach to a cube and away from it.
+# MoveItPy settings for pick_place: a planning scene of its own, OMPL for free moves and Pilz PTP for
+# the short vertical moves to a cube and away from it (see arm.py).
 planning_scene_monitor_options:
   name: planning_scene_monitor
   robot_description: robot_description
@@ -25,7 +25,7 @@ linear:
   plan_request_params:
     planning_attempts: 1
     planning_pipeline: pilz_industrial_motion_planner
-    planner_id: LIN
+    planner_id: PTP
     planning_time: 2.0
     max_velocity_scaling_factor: 0.1
     max_acceleration_scaling_factor: 0.1
