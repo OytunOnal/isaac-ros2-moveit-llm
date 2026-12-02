@@ -1,0 +1,6 @@
+# Scripts and ROS files run in WSL: keep Unix line endings
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.mp4 binary
+*.gif binary
