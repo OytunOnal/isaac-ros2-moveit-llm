@@ -58,9 +58,10 @@ IK_TIMEOUT_S = 0.5
 IK_ATTEMPTS = 16
 SEED_SPREAD_RAD = 0.4   # spread of the seeds around the first one, per joint
 SAME_POSTURE_RAD = 0.05  # IK answers closer than this in every joint are the same posture
-# A posture further than this from READY in any joint is not used: reaching one, the arm swung
-# through the table and the move was aborted with the hand 0.6 m from its goal.
-MAX_FROM_READY_RAD = 1.5
+# A posture further than this in any joint from where IK started (READY, or the current posture
+# for a vertical move) is not used: reaching one far from READY, the arm swung through the table
+# and the move was aborted with the hand 0.6 m from its goal.
+MAX_FROM_SEED_RAD = 1.5
 LIMIT_MARGIN = 0.2      # rad
 # A vertical move whose planned path strays further than this from the line is not made: a PTP
 # fallback strayed 19 mm near the base and knocked the cube it was reaching for.
@@ -90,14 +91,13 @@ class Arm:
         """
         goal = hand_down(x, y, z, yaw)
         tried = 0
-        if then_down_to is not None:
-            posture, tried = self.posture_above(goal, hand_down(x, y, then_down_to, yaw))
-        else:
-            posture = self.posture_for(goal, near_current=linear)
         if linear:
-            plan, planner = self.plan_vertical(goal, posture)
-        else:
+            plan, planner = self.plan_vertical(goal)
+        elif then_down_to is not None:
+            posture, tried = self.posture_above(goal, hand_down(x, y, then_down_to, yaw))
             plan, planner = self.plan_to(posture), ''
+        else:
+            plan, planner = self.plan_to(self.posture_for(goal)), ''
         if not plan:
             kind = 'vertical path' if linear else 'path'
             raise RuntimeError(f'no {kind} to ({x:.3f}, {y:.3f}, {z:.3f})')
@@ -117,14 +117,14 @@ class Arm:
         self.arm.set_goal_state(robot_state=posture)
         return self.arm.plan(single_plan_parameters=parameters) if parameters else self.arm.plan()
 
-    def plan_vertical(self, goal, posture):
-        """Plan a straight line to `goal`, or a joint-space move to `posture` if it cannot."""
+    def plan_vertical(self, goal):
+        """Plan a straight line to `goal`, or else a joint-space move to the nearest posture."""
         self.arm.set_start_state_to_current_state()
         self.arm.set_goal_state(pose_stamped_msg=goal, pose_link=HAND)
         plan = self.arm.plan(single_plan_parameters=self.straight)
         if plan:
             return plan, 'LIN'
-        return self.plan_to(posture, self.joint_space), 'PTP'
+        return self.plan_to(self.posture_for(goal, near_current=True), self.joint_space), 'PTP'
 
     def move_ready(self):
         self.arm.set_start_state_to_current_state()
@@ -168,8 +168,8 @@ class Arm:
             joints = list(state.get_joint_group_positions(ARM_GROUP))
             new = all(max(abs(a - b) for a, b in zip(joints, other)) > SAME_POSTURE_RAD
                       for _, other, _ in found)
-            near_ready = max(abs(a - b) for a, b in zip(joints, READY)) <= MAX_FROM_READY_RAD
-            if new and near_ready and self.limit_margin(joints) >= LIMIT_MARGIN:
+            near_seed = max(abs(a - b) for a, b in zip(joints, seed)) <= MAX_FROM_SEED_RAD
+            if new and near_seed and self.limit_margin(joints) >= LIMIT_MARGIN:
                 state.update()
                 found.append((max(abs(a - b) for a, b in zip(joints, seed)), joints, state))
         return [state for _, _, state in sorted(found, key=lambda item: item[0])]

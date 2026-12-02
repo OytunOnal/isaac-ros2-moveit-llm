@@ -55,6 +55,12 @@ panda_hand_controller:
     # ISAAC: the stock 0.05 s called the fingers stalled before they had started to move (Isaac runs
     # at 0.3-0.8x real time) and withdrew the command, so they never opened. 1 s, in sim time.
     stall_timeout: 1.0
+    # ISAAC: fingers resting on a cube report no speed almost always (median and 90th percentile
+    # 0.0000 m/s) but spike now and then (to 0.072 m/s, measured). A stall needs stall_timeout
+    # without one, so under the stock 0.001 m/s a close at times never finished. Above the spikes,
+    # 0.1 m/s is also above anything the fingers do (at most 0.09: drive force 7.2 N over damping
+    # 80), so a close counts as done stall_timeout after it starts; the fingers stop in about 0.3 s.
+    stall_velocity_threshold: 0.1
     # ISAAC: the stock 0.02 m counted fingers half open (0.04 m between them) as open; a 0.05 m cube
     # does not fit between them. 2 mm.
     goal_tolerance: 0.002

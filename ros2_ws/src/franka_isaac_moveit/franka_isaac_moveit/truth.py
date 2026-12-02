@@ -46,6 +46,16 @@ class Truth:
         while time.monotonic() < end:
             rclpy.spin_once(self._node, timeout_sec=0.05)
 
+    def wait_for(self, frames, timeout_s=15.0):
+        """Wait until Isaac has published every one of `frames`; return the ones still missing."""
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            self.refresh()
+            missing = sorted(set(frames) - set(self._poses))
+            if not missing:
+                return []
+        return missing
+
     def pose(self, frame) -> Pose:
         """Return the latest true pose of `frame`; raise KeyError if Isaac has not published it."""
         self.refresh()

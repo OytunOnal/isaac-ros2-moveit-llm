@@ -246,12 +246,18 @@ def main():
     truth = Truth(io)
     until = args.until if args.until != NONE else ''
     task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), truth, until)
-    truth.refresh(2.0)                     # take in the first truth messages
+    jobs = load_tasks(args)
+    # A fixed 2 s wait at times ended before the first truth message came (KeyError: 'red_cube').
+    needed = {HAND_FRAME} | {job.cube for job in jobs} | {job.onto for job in jobs if job.onto}
+    missing = truth.wait_for(needed)
+    if missing:
+        raise SystemExit(f'no true pose of {", ".join(missing)} on /isaac_truth_tf: is Isaac '
+                         f'playing, and has isaac/setup_scene.py run?')
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f'pick_place-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
     results = []
-    for job in load_tasks(args):
+    for job in jobs:
         results.append(task.run(job))
         with path.with_suffix('.jsonl').open('a') as f:    # saved as it goes, see the end
             f.write(json.dumps(asdict(results[-1])) + '\n')

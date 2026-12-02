@@ -1,0 +1,58 @@
+#!/bin/bash
+# Start MoveIt for the Franka in Isaac Sim, in WSL, after isaac/setup_scene.py has run.
+#
+# Started right after the scene reset, the controller manager at times could not switch its
+# controllers on ("Switch controller timed out") and none came up; started once Isaac's clock had
+# been running a while, it always did. So this waits until /clock has advanced, starts MoveIt,
+# checks that all three controllers are active, and tries once more if not.
+#
+#   scripts/start_moveit.sh [log file]     (default ~/isaac_test/moveit.log)
+source /opt/ros/lyrical/setup.bash
+source ~/isaac_ws/install/setup.bash
+export RMW_IMPLEMENTATION=rmw_zenoh_cpp QT_QPA_PLATFORM=xcb
+LOG=${1:-$HOME/isaac_test/moveit.log}
+mkdir -p "$(dirname "$LOG")"
+CONTROLLERS=3
+CLOCK_ADVANCE_S=3      # seconds of sim time /clock must advance before MoveIt starts
+
+sim_seconds() {
+    timeout 5 ros2 topic echo --no-daemon --once --field clock.sec /clock rosgraph_msgs/msg/Clock \
+        2>/dev/null | head -1
+}
+
+wait_for_clock() {
+    local first now
+    for _ in $(seq 1 30); do first=$(sim_seconds); [ -n "$first" ] && break; sleep 1; done
+    [ -z "$first" ] && { echo "no /clock from Isaac Sim: is it playing?"; return 1; }
+    for _ in $(seq 1 60); do
+        now=$(sim_seconds)
+        [ -n "$now" ] && [ $((now - first)) -ge $CLOCK_ADVANCE_S ] && return 0
+        sleep 1
+    done
+    echo "/clock is not advancing: is Isaac Sim paused?"; return 1
+}
+
+stop_moveit() {
+    pkill -INT -f "moveit.launch.py"; sleep 5
+    pkill -9 -f "move_group|ros2_control_node|robot_state_publisher|static_transform|spawner|rviz2"
+}
+
+start_moveit() {
+    setsid nohup ros2 launch franka_isaac_moveit moveit.launch.py > "$LOG" 2>&1 < /dev/null &
+    for _ in $(seq 1 60); do
+        grep -qE "activated panda_arm_controller|Failed to activate" "$LOG" 2>/dev/null && break
+        sleep 2
+    done
+    sleep 10           # the other two spawners finish within a few seconds of the arm's
+    grep -c "Configured and activated" "$LOG"
+}
+
+wait_for_clock || exit 1
+for attempt in 1 2; do
+    stop_moveit
+    active=$(start_moveit)
+    echo "attempt $attempt: $active of $CONTROLLERS controllers active"
+    [ "$active" -eq $CONTROLLERS ] && exit 0
+done
+echo "MoveIt did not bring its controllers up; see $LOG"
+exit 1
