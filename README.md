@@ -8,7 +8,7 @@ Work in progress. The plan:
 
 1. Isaac Sim and ROS 2 talking both ways (done)
 2. MoveIt 2 moving the arm to a pose, checked against Isaac (done)
-3. Pick and place a known object
+3. Pick and place a cube, its position taken from Isaac (first runs work, see below)
 4. Find the objects with the camera
 5. Commands in plain language through a language model
 6. Measurements, README, video
@@ -26,7 +26,7 @@ Work in progress. The plan:
 
 `ros2 run franka_isaac_moveit check_kinematics` sends the arm to 8 positions through its trajectory
 controller and compares, at each, what ROS believes with what Isaac measures. Isaac publishes the true hand
-pose on its own topic (`isaac/setup_robot.py`).
+pose on its own topic (`isaac/setup_scene.py`).
 
 | | Before the fixes | Now |
 |---|---|---|
@@ -50,13 +50,37 @@ Files: `results/kinematics-20261202-150814.*` (first run, wall clock, measured b
 stopped), `-153525.*` (sim time and goal tolerance, no gravity compensation: the "before" column apart
 from the first row), `-154608.*` (now).
 
+## Pick and place
+
+`ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_cube x:=0.35 y:=-0.05` picks a cube up
+from above, puts it down at (x, y) and checks in Isaac where it really ended up. The gripper holds the
+cube by friction; nothing glues it to the hand. For now the cube's position comes from Isaac's ground
+truth; the camera comes later.
+
+| Cube | To | Held | Placed | Off target | Time |
+|---|---|---|---|---|---|
+| red | (0.35, -0.05) | yes | yes | 0.7 mm | 120 s |
+| blue | (0.60, -0.15) | yes | yes | 1.6 mm | 118 s |
+
+Getting there took four fixes, each found by measuring:
+
+- The fingers never moved. ROS sent Isaac commands with two finger names and one position, and Isaac
+  ignored them. The second finger is a mimic joint, so it is left out of ros2_control now.
+- Commands for the arm and the fingers shared one topic, and the finger commands reached Isaac late or
+  not at all. The fingers have their own topic now.
+- Closing on a cube never finished. The fingers stood still on the cube, but Isaac reported their speed
+  jittering up to 0.035 m/s, above the gripper controller's 0.001 m/s "stalled" threshold.
+- MoveIt stopped every move half way: it timed them on the wall clock while Isaac runs at 0.3x.
+
+Times are long because Isaac runs at about 0.3 of real time on this laptop with ROS and RViz open.
+
 ## Run it
 
 In WSL, with ROS 2 Lyrical:
 
 ```bash
 sudo apt install ros-lyrical-moveit ros-lyrical-moveit-resources-panda-moveit-config \
-  ros-lyrical-rmw-zenoh-cpp ros-lyrical-joint-trajectory-controller
+  ros-lyrical-moveit-py ros-lyrical-rmw-zenoh-cpp ros-lyrical-joint-trajectory-controller
 mkdir -p ~/isaac_ws/src && cd ~/isaac_ws/src
 git clone https://github.com/PickNikRobotics/topic_based_ros2_control.git   # no Lyrical package yet
 ln -s /mnt/c/<this repo>/ros2_ws/src/franka_isaac_moveit franka_isaac_moveit
@@ -68,7 +92,7 @@ Then, each session:
 1. In WSL: `scripts/zenoh_router.sh`.
 2. On Windows: start Isaac Sim with `isaac-sim.bat --enable isaacsim.code_editor.python_server`, load
    Window > Examples > Robotics Examples > ROS2 > MoveIt > Franka MoveIt, press Play, and run
-   `isaac/setup_robot.py` through the python_server.
+   `isaac/setup_scene.py` through the python_server.
 3. In WSL, with `RMW_IMPLEMENTATION=rmw_zenoh_cpp` (and `QT_QPA_PLATFORM=xcb` for RViz under WSLg):
    `ros2 launch franka_isaac_moveit moveit.launch.py`.
 

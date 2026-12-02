@@ -1,0 +1,31 @@
+# MoveItPy settings for pick_place: a planning scene of its own, OMPL for free moves and Pilz LIN for the
+# straight vertical approach to a cube and away from it.
+planning_scene_monitor_options:
+  name: planning_scene_monitor
+  robot_description: robot_description
+  joint_state_topic: /joint_states
+  attached_collision_object_topic: /pick_place/attached_collision_object
+  publish_planning_scene_topic: /pick_place/publish_planning_scene
+  monitored_planning_scene_topic: /pick_place/monitored_planning_scene
+  wait_for_initial_state_timeout: 10.0
+
+planning_pipelines:
+  pipeline_names: [ompl, pilz_industrial_motion_planner]
+
+plan_request_params:
+  planning_attempts: 1
+  planning_pipeline: ompl
+  planner_id: RRTConnectkConfigDefault
+  planning_time: 2.0
+  max_velocity_scaling_factor: 0.5
+  max_acceleration_scaling_factor: 0.5
+
+# Slower, so the cube is not shaken out of the fingers and the descent does not knock it over.
+linear:
+  plan_request_params:
+    planning_attempts: 1
+    planning_pipeline: pilz_industrial_motion_planner
+    planner_id: LIN
+    planning_time: 2.0
+    max_velocity_scaling_factor: 0.1
+    max_acceleration_scaling_factor: 0.1

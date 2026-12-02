@@ -7,34 +7,18 @@ from its demo.launch.py:
     /isaac_joint_states);
   - every node runs on Isaac's /clock: Isaac runs slower than real time on this laptop (0.3-0.8x),
     and on the wall clock a trajectory ends while the arm in Isaac is still on its way;
-  - the arm controller waits until the arm has really arrived (config/ros2_controllers.yaml), so
-    MoveIt's execution monitor gets more time for that.
+  - the arm controller waits until the arm has really arrived (config/ros2_controllers.yaml), and
+    MoveIt's wall-clock execution watchdog is off (see moveit_setup.EXECUTION).
 
     ros2 launch franka_isaac_moveit moveit.launch.py [rviz:=false]
 """
+from franka_isaac_moveit.moveit_setup import EXECUTION, moveit_config
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node, SetParameter
 from launch_ros.substitutions import FindPackageShare
-from moveit_configs_utils import MoveItConfigsBuilder
-
-ARM_SETTLE_S = 5.0   # the arm controller's goal_time: MoveIt must wait at least this long
-
-
-def moveit_config():
-    return (
-        MoveItConfigsBuilder('moveit_resources_panda')
-        .robot_description(file_path='config/panda.urdf.xacro',
-                           mappings={'ros2_control_hardware_type': 'isaac'})
-        .robot_description_semantic(file_path='config/panda.srdf')
-        .planning_scene_monitor(publish_robot_description=True,
-                                publish_robot_description_semantic=True)
-        .trajectory_execution(file_path='config/gripper_moveit_controllers.yaml')
-        .planning_pipelines(pipelines=['ompl', 'pilz_industrial_motion_planner'])
-        .to_moveit_configs()
-    )
 
 
 def controller_nodes(controllers_yaml):
@@ -57,8 +41,7 @@ def generate_launch_description():
         [FindPackageShare('moveit_resources_panda_moveit_config'), 'launch', 'moveit.rviz'])
     move_group = Node(
         package='moveit_ros_move_group', executable='move_group', output='screen',
-        parameters=[config.to_dict(),
-                    {'trajectory_execution.allowed_goal_duration_margin': ARM_SETTLE_S + 1.0}])
+        parameters=[config.to_dict(), EXECUTION])
     rviz = Node(
         package='rviz2', executable='rviz2', output='log', arguments=['-d', rviz_config],
         condition=IfCondition(LaunchConfiguration('rviz')),

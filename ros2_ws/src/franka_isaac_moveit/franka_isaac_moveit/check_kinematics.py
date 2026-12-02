@@ -7,7 +7,7 @@ MoveIt executes through). MoveIt first checks each position for collisions. At e
   1. tracking, after the arm settles: the commanded joint angles against the angles Isaac reports;
   2. reach: the hand pose MoveIt expects at the goal angles against the hand pose Isaac measures;
   3. model: the hand pose ROS computes from those angles with its URDF (/tf) against the hand pose
-     Isaac measures in its own scene (/isaac_truth_tf, see isaac/setup_robot.py).
+     Isaac measures in its own scene (/isaac_truth_tf, see isaac/setup_scene.py).
 
 Needs Isaac Sim playing the Franka MoveIt sample with the truth publisher, and
 `ros2 launch franka_isaac_moveit moveit.launch.py` running. In WSL, with
@@ -188,7 +188,7 @@ def main():
         raise SystemExit('MoveIt is not running: ros2 launch franka_isaac_moveit moveit.launch.py')
     node.wait(2.0)
     if HAND not in node.truth:
-        raise SystemExit('no /isaac_truth_tf: run isaac/setup_robot.py in Isaac, press Play')
+        raise SystemExit('no /isaac_truth_tf: run isaac/setup_scene.py in Isaac, press Play')
     for index, target in enumerate(POSES):
         if not node.is_collision_free(target):
             raise SystemExit(f'pose {index} {target} is in collision: pick another')
