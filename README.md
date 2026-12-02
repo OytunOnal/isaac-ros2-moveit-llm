@@ -8,7 +8,7 @@ Work in progress. The plan:
 
 1. Isaac Sim and ROS 2 talking both ways (done)
 2. MoveIt 2 moving the arm to a pose, checked against Isaac (done)
-3. Pick and place a cube, its position taken from Isaac (first runs work, see below)
+3. Pick and place cubes, positions taken from Isaac: 12 / 12 (done)
 4. Find the objects with the camera
 5. Commands in plain language through a language model
 6. Measurements, README, video
@@ -52,27 +52,36 @@ from the first row), `-154608.*` (now).
 
 ## Pick and place
 
-`ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_cube x:=0.35 y:=-0.05` picks a cube up
-from above, puts it down at (x, y) and checks in Isaac where it really ended up. The gripper holds the
-cube by friction; nothing glues it to the hand. For now the cube's position comes from Isaac's ground
-truth; the camera comes later.
+`ros2 launch franka_isaac_moveit pick_place.launch.py tasks:=eval/pick_place.yaml` runs twelve chained
+tasks: moves across the table (near the base, far out), a tower of three, taking it down, and one more
+stack. The gripper holds a cube by friction; nothing glues it to the hand. Cube positions come from
+Isaac's ground truth for now; the camera comes later. Every task is judged in Isaac afterwards.
 
-| Cube | To | Held | Placed | Off target | Time |
-|---|---|---|---|---|---|
-| red | (0.35, -0.05) | yes | yes | 0.7 mm | 120 s |
-| blue | (0.60, -0.15) | yes | yes | 1.6 mm | 118 s |
+**12 / 12 placed** (`results/pick_place-20261202-201037.*`): every cube within 0.1 to 0.4 mm of its
+target, and the cube underneath a stack never moved (0.0 mm). About 75 to 100 s per task, since Isaac
+runs at roughly 0.3 of real time on this laptop.
 
-Getting there took four fixes, each found by measuring:
+Every task records each step as it ends (planner, path, joint-limit margin, how far the hand is from
+its goal, where Isaac has the hand and the cube), so a failure says where and why. Single steps can be
+run with `cube:=red_cube x:=0.35 y:=-0.05` or `onto:=blue_cube`, and `until:=lift` halts after a step
+to look at the robot in that state. Getting to 12 / 12 took these fixes, each found that way:
 
-- The fingers never moved. ROS sent Isaac commands with two finger names and one position, and Isaac
-  ignored them. The second finger is a mimic joint, so it is left out of ros2_control now.
-- Commands for the arm and the fingers shared one topic, and the finger commands reached Isaac late or
-  not at all. The fingers have their own topic now.
-- Closing on a cube never finished. The fingers stood still on the cube, but Isaac reported their speed
-  jittering up to 0.035 m/s, above the gripper controller's 0.001 m/s "stalled" threshold.
-- MoveIt stopped every move half way: it timed them on the wall clock while Isaac runs at 0.3x.
-
-Times are long because Isaac runs at about 0.3 of real time on this laptop with ROS and RViz open.
+- **The fingers' mimic joint bent the wrist.** The asset ties the right finger to the left with a hard
+  PhysX mimic joint. Squeezing a cube, it put a torque on the wrist (joint 5 off by 18 mrad at 7.2 N,
+  5 mrad at 2 N), so every move with a cube was aborted. Each finger now has its own drive, the left
+  target copied to the right every physics step, and the fingers aim 1 cm inside the cube.
+- **Finger commands.** ROS sent two finger names with one value, which Isaac ignored; arm and finger
+  commands shared one topic and the finger ones got lost. The fingers have their own topic now.
+- **Closing on a cube never finished.** Fingers resting on a cube report speed spikes (to 0.072 m/s,
+  median 0), and the gripper's "stalled" check needs a full second without one.
+- **Arm postures.** Inverse kinematics returned the first posture it found, once with a joint 0.065
+  rad from its limit. Postures now come from seeds around "ready", clear of every limit.
+- **Vertical moves.** Joint-space moves near the base strayed 19 mm from the vertical and knocked the
+  cube. Moves to and from a cube are straight lines (Pilz LIN), the approach posture is picked so the
+  straight descent can be planned, and a path straying more than 5 mm is refused.
+- **Start-up.** A scene reset left the arm where it was, and MoveIt starting up swung it back to ready
+  and shut the gripper controller down. The scene now starts at ready, and
+  `scripts/start_moveit.sh` waits for Isaac's clock and checks that the controllers came up.
 
 ## Run it
 
@@ -93,8 +102,7 @@ Then, each session:
 2. On Windows: start Isaac Sim with `isaac-sim.bat --enable isaacsim.code_editor.python_server`, load
    Window > Examples > Robotics Examples > ROS2 > MoveIt > Franka MoveIt, press Play, and run
    `isaac/setup_scene.py` through the python_server.
-3. In WSL, with `RMW_IMPLEMENTATION=rmw_zenoh_cpp` (and `QT_QPA_PLATFORM=xcb` for RViz under WSLg):
-   `ros2 launch franka_isaac_moveit moveit.launch.py`.
+3. In WSL: `scripts/start_moveit.sh`. For your own commands, set `RMW_IMPLEMENTATION=rmw_zenoh_cpp`.
 
 ## Licence
 
