@@ -1,16 +1,19 @@
 """
 Check that ROS and Isaac Sim agree on where the arm is.
 
-Drives the arm through fixed joint positions with the arm's trajectory controller (the same path MoveIt
-executes through), waits for it to settle, then compares at each position:
-  1. tracking: the commanded joint angles against the angles Isaac reports on /joint_states;
-  2. model: the hand pose ROS computes from those angles with its URDF (/tf) against the hand pose
-     Isaac measures in its own scene (/isaac_truth_tf, see isaac/add_ground_truth.py).
+Drives the arm through fixed joint positions with the arm's trajectory controller (the same path
+MoveIt executes through). MoveIt first checks each position for collisions. At each, it compares:
+  0. the moment the controller reports success: how far the joints still are from the goal;
+  1. tracking, after the arm settles: the commanded joint angles against the angles Isaac reports;
+  2. reach: the hand pose MoveIt expects at the goal angles against the hand pose Isaac measures;
+  3. model: the hand pose ROS computes from those angles with its URDF (/tf) against the hand pose
+     Isaac measures in its own scene (/isaac_truth_tf, see isaac/setup_robot.py).
 
-Needs Isaac Sim playing the Franka MoveIt sample with the truth publisher, and the MoveIt demo running
-with ros2_control_hardware_type:=isaac. Run in WSL with RMW_IMPLEMENTATION=rmw_zenoh_cpp:
+Needs Isaac Sim playing the Franka MoveIt sample with the truth publisher, and
+`ros2 launch franka_isaac_moveit moveit.launch.py` running. In WSL, with
+RMW_IMPLEMENTATION=rmw_zenoh_cpp:
 
-    python3 tools/check_kinematics.py --out results
+    ros2 run franka_isaac_moveit check_kinematics --out results
 """
 import argparse
 from dataclasses import asdict, dataclass
@@ -22,6 +25,8 @@ import time
 
 from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory
+from moveit_msgs.msg import RobotState
+from moveit_msgs.srv import GetPositionFK, GetStateValidity
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -41,17 +46,19 @@ POSES = [
     [1.2, -0.5, -0.4, -2.4, 0.5, 1.9, 1.2],
     [-1.0, 0.4, 0.0, -1.5, -0.3, 1.9, -0.5],
     [0.0, 0.3, 0.0, -1.6, 0.0, 1.9, 0.785],
-    [0.8, -0.1, 0.6, -2.6, -0.6, 2.4, 0.3],
+    [0.8, 0.3, 0.6, -1.9, -0.6, 2.2, 0.3],
     [-0.3, -1.0, -0.5, -2.8, 0.4, 2.8, 1.5],
 ]
 MOVE_S = 4.0       # trajectory duration: slow enough that the arm does not overshoot
-SETTLE_S = 2.0     # wait after the trajectory ends before measuring
+SETTLE_S = 3.0     # wall-clock wait after success before measuring; Isaac runs at 0.3-0.8x
 
 
 @dataclass
 class Sample:
     pose: int
+    joint_err_at_done_mrad: float
     joint_err_max_mrad: float
+    hand_goal_err_mm: float
     hand_pos_err_mm: float
     hand_rot_err_deg: float
     hand_ros: list
@@ -70,6 +77,8 @@ class Checker(Node):
         self.tf_listener = TransformListener(self.tf, self)
         self.arm = ActionClient(self, FollowJointTrajectory,
                                 '/panda_arm_controller/follow_joint_trajectory')
+        self.validity = self.create_client(GetStateValidity, '/check_state_validity')
+        self.fk = self.create_client(GetPositionFK, '/compute_fk')
 
     def on_joints(self, msg):
         self.joints.update(zip(msg.name, msg.position))
@@ -84,8 +93,30 @@ class Checker(Node):
         while time.monotonic() < end:
             rclpy.spin_once(self, timeout_sec=0.05)
 
+    def is_collision_free(self, positions):
+        """Ask MoveIt whether the arm at these joint angles touches itself or the scene."""
+        request = GetStateValidity.Request(group_name='panda_arm', robot_state=RobotState())
+        request.robot_state.joint_state.name = ARM_JOINTS
+        request.robot_state.joint_state.position = positions
+        future = self.validity.call_async(request)
+        rclpy.spin_until_future_complete(self, future)
+        return future.result().valid
+
+    def hand_at(self, positions):
+        """Where MoveIt's model puts the hand at these joint angles, in panda_link0."""
+        request = GetPositionFK.Request(fk_link_names=[HAND], robot_state=RobotState())
+        request.header.frame_id = BASE
+        request.robot_state.joint_state.name = ARM_JOINTS
+        request.robot_state.joint_state.position = positions
+        future = self.fk.call_async(request)
+        rclpy.spin_until_future_complete(self, future)
+        return future.result().pose_stamped[0].pose.position
+
+    def joint_error(self, target):
+        return max(abs(self.joints[j] - t) for j, t in zip(ARM_JOINTS, target))
+
     def move_to(self, positions):
-        """Send one trajectory point and block until the controller reports the result."""
+        """Send one trajectory point and block until the controller reports success, or raise."""
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = ARM_JOINTS
         point = JointTrajectoryPoint(positions=positions)
@@ -100,13 +131,14 @@ class Checker(Node):
         if done.result().result.error_code != 0:
             raise RuntimeError(f'trajectory failed: {done.result().result.error_string}')
 
-    def measure(self, index, target):
+    def measure(self, index, target, err_at_done):
         ros = self.tf.lookup_transform(BASE, HAND, Time()).transform
         isaac = self.truth[HAND]
-        joint_err = max(abs(self.joints[j] - t) for j, t in zip(ARM_JOINTS, target))
         return Sample(
             pose=index,
-            joint_err_max_mrad=round(joint_err * 1000, 2),
+            joint_err_at_done_mrad=round(err_at_done * 1000, 2),
+            joint_err_max_mrad=round(self.joint_error(target) * 1000, 2),
+            hand_goal_err_mm=round(distance(self.hand_at(target), isaac.translation) * 1000, 2),
             hand_pos_err_mm=round(distance(ros.translation, isaac.translation) * 1000, 2),
             hand_rot_err_deg=round(angle_between(ros.rotation, isaac.rotation), 3),
             hand_ros=xyz(ros.translation),
@@ -133,9 +165,11 @@ def report(samples, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f'kinematics-{stamp}'
     path.with_suffix('.jsonl').write_text(''.join(json.dumps(asdict(s)) + '\n' for s in samples))
-    lines = ['| pose | joint err max (mrad) | hand position err (mm) | hand rotation err (deg) |',
-             '|---|---|---|---|']
-    lines += [f'| {s.pose} | {s.joint_err_max_mrad} | {s.hand_pos_err_mm} | {s.hand_rot_err_deg} |'
+    lines = ['| pose | joint err when done (mrad) | joint err settled (mrad) '
+             '| hand from goal (mm) | hand, ROS vs Isaac (mm) | hand, ROS vs Isaac (deg) |',
+             '|---|---|---|---|---|---|']
+    lines += [f'| {s.pose} | {s.joint_err_at_done_mrad} | {s.joint_err_max_mrad} '
+              f'| {s.hand_goal_err_mm} | {s.hand_pos_err_mm} | {s.hand_rot_err_deg} |'
               for s in samples]
     path.with_suffix('.md').write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines))
@@ -148,16 +182,23 @@ def main():
     args = parser.parse_args()
     rclpy.init()
     node = Checker()
-    if not node.arm.wait_for_server(timeout_sec=20.0):
-        raise SystemExit('panda_arm_controller is not running: start the MoveIt demo first')
+    if not (node.arm.wait_for_server(timeout_sec=20.0)
+            and node.validity.wait_for_service(timeout_sec=20.0)
+            and node.fk.wait_for_service(timeout_sec=20.0)):
+        raise SystemExit('MoveIt is not running: ros2 launch franka_isaac_moveit moveit.launch.py')
     node.wait(2.0)
     if HAND not in node.truth:
-        raise SystemExit('no /isaac_truth_tf: run isaac/add_ground_truth.py in Isaac Sim and press Play')
+        raise SystemExit('no /isaac_truth_tf: run isaac/setup_robot.py in Isaac, press Play')
+    for index, target in enumerate(POSES):
+        if not node.is_collision_free(target):
+            raise SystemExit(f'pose {index} {target} is in collision: pick another')
     samples = []
     for index, target in enumerate(POSES):
         node.move_to(target)
+        node.wait(0.1)                  # take in the joint states that arrived with the result
+        err_at_done = node.joint_error(target)
         node.wait(SETTLE_S)
-        samples.append(node.measure(index, target))
+        samples.append(node.measure(index, target, err_at_done))
     report(samples, pathlib.Path(args.out))
     node.destroy_node()
     rclpy.shutdown()
