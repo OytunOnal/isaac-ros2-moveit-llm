@@ -14,6 +14,7 @@ import argparse
 from dataclasses import asdict, dataclass
 import datetime
 import json
+import math
 import os
 import pathlib
 import time
@@ -87,10 +88,12 @@ class PickPlace:
     def pick(self, name):
         """Grip `name` from above and lift it; return how far it rose with the hand."""
         cube = self.truth.pose(name)
+        cube.yaw = square_yaw(cube.yaw)
         grip_z = cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE + FINGERTIP
         step, arm = self.steps.run, self.arm
         step('open', arm.open_fingers)
-        step('approach', lambda: arm.move_hand(cube.x, cube.y, grip_z + APPROACH, cube.yaw))
+        step('approach', lambda: arm.move_hand(cube.x, cube.y, grip_z + APPROACH, cube.yaw,
+                                               then_down_to=grip_z))
         arm.remove_object(name)                 # the fingers are about to surround it
         step('descend', lambda: arm.move_hand(cube.x, cube.y, grip_z, cube.yaw, linear=True))
         step('grip', lambda: arm.close_fingers(CUBE_SIZE))
@@ -102,9 +105,9 @@ class PickPlace:
     def place(self, name, x, y, bottom_z):
         """Lower the held cube onto (x, y) so its bottom is at `bottom_z`, and let go."""
         grip_z = bottom_z + RELEASE + TIP_CLEARANCE + FINGERTIP
-        yaw = self.truth.pose(name).yaw
+        yaw = square_yaw(self.truth.pose(name).yaw)
         step, arm = self.steps.run, self.arm
-        step('carry', lambda: arm.move_hand(x, y, grip_z + APPROACH, yaw))
+        step('carry', lambda: arm.move_hand(x, y, grip_z + APPROACH, yaw, then_down_to=grip_z))
         step('lower', lambda: arm.move_hand(x, y, grip_z, yaw, linear=True))
         step('release', arm.open_fingers)
         arm.detach(name)
@@ -167,6 +170,17 @@ class PickPlace:
         result.failed_at = self.steps.failed_at()
         result.steps = self.steps.as_list()
         return result
+
+
+def square_yaw(yaw):
+    """
+    Return the hand yaw to grip a cube turned by `yaw`: within 45 degrees of zero.
+
+    A cube looks the same every 90 degrees, so the hand need not follow its reported yaw round; a
+    cube that tipped or spun would otherwise turn the wrist towards its limit for nothing.
+    """
+    quarter = math.pi / 2
+    return yaw - quarter * round(yaw / quarter)
 
 
 def moved(before: Pose, after: Pose):

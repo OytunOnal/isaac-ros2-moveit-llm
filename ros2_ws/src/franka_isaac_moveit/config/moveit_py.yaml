@@ -1,5 +1,5 @@
-# MoveItPy settings for pick_place: a planning scene of its own, OMPL for free moves and Pilz PTP for
-# the short vertical moves to a cube and away from it (see arm.py).
+# MoveItPy settings for pick_place: a planning scene of its own, OMPL for free moves, and for the
+# short vertical moves to a cube and away from it Pilz LIN, or Pilz PTP when LIN fails (see arm.py).
 planning_scene_monitor_options:
   name: planning_scene_monitor
   robot_description: robot_description
@@ -21,7 +21,18 @@ plan_request_params:
   max_acceleration_scaling_factor: 0.5
 
 # Slower, so the cube is not shaken out of the fingers and the descent does not knock it over.
-linear:
+# LIN failed on joint acceleration limits from some postures: at 0.1 scaling and, picking a cube
+# near the robot's base, at 0.05 too (joint 3 needed 2.87 rad/s^2 against 2.5). 0.02.
+straight:
+  plan_request_params:
+    planning_attempts: 1
+    planning_pipeline: pilz_industrial_motion_planner
+    planner_id: LIN
+    planning_time: 2.0
+    max_velocity_scaling_factor: 0.1
+    max_acceleration_scaling_factor: 0.02
+
+joint_space:
   plan_request_params:
     planning_attempts: 1
     planning_pipeline: pilz_industrial_motion_planner

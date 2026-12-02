@@ -6,7 +6,7 @@ which creates /Franka on a low table and /ActionGraph. Safe to run again; it put
 
     python isaacsim_send.py --file isaac/setup_scene.py
 
-It does five things:
+It does six things:
   1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's joint
      drives do not, and the shoulder and elbow sagged 1-5 mrad, leaving the hand 1-4 mm from the goal.
      Gravity stays on for everything else in the scene.
@@ -21,10 +21,12 @@ It does five things:
      compliant (30 Hz) it bent nothing, but let the left finger push the cube 15 mm off centre; at
      200 Hz the wrist error came back. So the right finger gets a drive like the left one, and every
      physics step copies the left finger's target to it. ROS still commands panda_finger_joint1.
+  6. The arm back at "ready" with the fingers open (see put_arm_at_ready). Start MoveIt after this.
 """
 import builtins
 
 import omni.graph.core as og
+import omni.kit.app
 from omni.physx import get_physx_interface
 import omni.timeline
 import omni.usd
@@ -48,6 +50,8 @@ CUBE_LAYOUT = {
 }
 DROP_HEIGHT = 0.005  # m above the table, so a cube settles onto it instead of starting inside it
 LEFT, RIGHT = 'panda_finger_joint1', 'panda_finger_joint2'
+READY = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]   # the SRDF's "ready" posture, rad
+FINGERS_OPEN = 0.04  # m per finger
 
 
 def compensate_gravity(stage):
@@ -83,6 +87,28 @@ def mirror_finger_targets():
 
     # Kept on builtins so a rerun replaces the old subscription instead of adding a second one.
     builtins.franka_finger_mirror = get_physx_interface().subscribe_physics_step_events(on_step)
+
+
+def put_arm_at_ready():
+    """
+    Start the arm at "ready" with the fingers open, positions and targets both.
+
+    Stopping the simulation does not move the arm back: it stayed wherever the last task left it.
+    Until its controllers are active, ros2_control commands the arm to its initial positions
+    ("ready"), so MoveIt starting up swung it there at over 1 rad/s, and the fingers flew past
+    their 0.04 m limit; the gripper controller saw 0.051 m, took it for a hardware fault and shut
+    itself down. Started at ready, there is nothing to swing.
+    """
+    from isaacsim.core.experimental.prims import Articulation
+    arm = Articulation(ROBOT)
+    names = list(arm.dof_names)
+    home = arm.get_dof_positions().numpy()
+    for name, value in zip([f'panda_joint{i}' for i in range(1, 8)], READY):
+        home[0][names.index(name)] = value
+    home[0][names.index(LEFT)] = home[0][names.index(RIGHT)] = FINGERS_OPEN
+    arm.set_dof_positions(home)
+    arm.set_dof_position_targets(home)
+    return [round(float(v), 3) for v in home[0]]
 
 
 def base_to_world(stage):
@@ -172,4 +198,7 @@ cubes = place_cubes(stage)
 publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for name in cubes])
 listen_for_gripper()
 timeline.play()
-print(f'Gravity off on {count} arm links; cubes {", ".join(cubes)}; true poses on /{TRUTH_TOPIC}')
+await omni.kit.app.get_app().next_update_async()     # the physics views exist once it plays
+start = put_arm_at_ready()
+print(f'Gravity off on {count} arm links; cubes {", ".join(cubes)}; true poses on /{TRUTH_TOPIC}; '
+      f'arm at ready, fingers open: {start}')

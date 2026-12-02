@@ -7,13 +7,14 @@ Free moves use OMPL; moves marked linear are the short vertical ones to a cube a
 
 The arm has seven joints, so one hand pose has many arm postures. A free move aims at the posture
 inverse kinematics finds nearest to "ready" (the arm upright, the elbow up), not wherever OMPL ends
-up. A linear move aims at the posture nearest to where the arm is, and goes there in joint space
-(Pilz PTP): over 0.1 m the hand strays from the straight line by millimetres. A true straight line
-(Pilz LIN) solves inverse kinematics along the way, and from several postures the solutions jumped
-so that a joint had to accelerate past its limit (4.6 rad/s^2 against 3.75); those moves could not
-be planned at all.
+up. A linear move goes in a straight line (Pilz LIN). From some postures LIN cannot be planned (a
+joint would have to accelerate past its limit); then it goes to the posture nearest to where the
+arm is, in joint space (Pilz PTP). PTP is no straight line: near the robot's base the hand strayed
+19 mm sideways on a 0.1 m descent and knocked the cube, so it is the fallback, and every linear
+move reports which planner it used and how far its planned path strays (path_off_mm).
 """
 import math
+import random
 
 from control_msgs.action import ParallelGripperCommand
 from geometry_msgs.msg import Pose, PoseStamped
@@ -39,14 +40,31 @@ GRIP_DEPTH = 0.01       # m
 # A held cube is planned as this much smaller on every side. Picked off another cube, it rests on
 # it, and MoveIt saw the two touching and refused every move from there ("green_cube - red_cube").
 HELD_SHRINK = 0.002     # m
-# The table as a box for planning. Its top is 0.015 m above panda_link0, where the cubes rest in
-# Isaac (measured). It starts 0.15 m in front of the base, so MoveIt does not see the base in it.
+# The whole table as a box for planning, in panda_link0: the sample scene's table spans x -0.17 to
+# 1.45 and y -1.59 to 1.59 there (measured from its bounds). Its top is 0.015 m above panda_link0,
+# where the cubes rest in Isaac (measured). The robot's base stands in it, which MoveIt is told to
+# allow. Modelling only the part in front of the base left the rest unknown to MoveIt.
 TABLE_TOP = 0.015
-TABLE_SIZE = (0.9, 1.4, 0.04)
-TABLE_CENTER = (0.6, 0.0, TABLE_TOP - TABLE_SIZE[2] / 2)
+TABLE_SIZE = (1.62, 3.18, 0.04)
+TABLE_CENTER = (0.64, 0.0, TABLE_TOP - TABLE_SIZE[2] / 2)
+BASE_LINK = 'panda_link0'
 ARM_GROUP = 'panda_arm'
 READY = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]   # the SRDF's "ready" posture, rad
 IK_TIMEOUT_S = 0.5
+# Inverse kinematics returns the first posture it finds, which can be far from the seed: once it
+# put joint 1 at 2.27 rad and joint 3 0.065 rad from its limit, and the straight move down from
+# there ran joint 3 into its limit (hand stopped 40 mm short, 9 degrees tilted). So it is solved
+# several times and the posture nearest the seed wins, among those clear of every joint limit.
+IK_ATTEMPTS = 16
+SEED_SPREAD_RAD = 0.4   # spread of the seeds around the first one, per joint
+SAME_POSTURE_RAD = 0.05  # IK answers closer than this in every joint are the same posture
+# A posture further than this from READY in any joint is not used: reaching one, the arm swung
+# through the table and the move was aborted with the hand 0.6 m from its goal.
+MAX_FROM_READY_RAD = 1.5
+LIMIT_MARGIN = 0.2      # rad
+# A vertical move whose planned path strays further than this from the line is not made: a PTP
+# fallback strayed 19 mm near the base and knocked the cube it was reaching for.
+MAX_STRAY_MM = 5.0
 
 
 class Arm:
@@ -56,27 +74,57 @@ class Arm:
         self.moveit = moveit
         self.arm = moveit.get_planning_component(ARM_GROUP)
         self.scene = moveit.get_planning_scene_monitor()
-        self.linear = PlanRequestParameters(moveit, 'linear')
+        self.straight = PlanRequestParameters(moveit, 'straight')
+        self.joint_space = PlanRequestParameters(moveit, 'joint_space')
         self.gripper = ActionClient(
             node, ParallelGripperCommand, '/panda_hand_controller/gripper_cmd')
 
     # ------------------------------------------------------------- motion
-    def move_hand(self, x, y, z, yaw=0.0, linear=False):
+    def move_hand(self, x, y, z, yaw=0.0, linear=False, then_down_to=None):
         """
         Move the hand, pointing down and turned by `yaw`, to (x, y, z); raise if it cannot.
 
-        Return what happened, for the task's step record (see execute).
+        With `then_down_to`, a free move picks an arm posture from which a straight line down to
+        that height can be planned: near the robot's base, from the posture nearest "ready", it
+        could not. Return what happened, for the task's step record (see execute).
         """
         goal = hand_down(x, y, z, yaw)
-        posture = self.posture_for(goal, near_current=linear)
-        self.arm.set_start_state_to_current_state()
-        self.arm.set_goal_state(robot_state=posture)
-        plan = self.arm.plan(single_plan_parameters=self.linear) if linear else self.arm.plan()
+        tried = 0
+        if then_down_to is not None:
+            posture, tried = self.posture_above(goal, hand_down(x, y, then_down_to, yaw))
+        else:
+            posture = self.posture_for(goal, near_current=linear)
+        if linear:
+            plan, planner = self.plan_vertical(goal, posture)
+        else:
+            plan, planner = self.plan_to(posture), ''
         if not plan:
             kind = 'vertical path' if linear else 'path'
             raise RuntimeError(f'no {kind} to ({x:.3f}, {y:.3f}, {z:.3f})')
-        goal_joints = list(posture.get_joint_group_positions(ARM_GROUP))
-        return self.execute(plan.trajectory, goal_joints, goal.pose)
+        facts = {'planner': planner, 'path_off_mm': stray(plan.trajectory, x, y)} if linear else {}
+        if tried:
+            facts['postures_tried'] = tried
+        facts['yaw_deg'] = round(math.degrees(yaw), 1)
+        if linear and facts['path_off_mm'] > MAX_STRAY_MM:
+            raise RuntimeError(f'planned {planner} path strays {facts["path_off_mm"]} mm from the '
+                               f'vertical line, more than {MAX_STRAY_MM}')
+        goal_joints = end_joints(plan.trajectory)
+        facts['limit_margin_rad'] = round(self.limit_margin(goal_joints), 2)
+        return {**facts, **self.execute(plan.trajectory, goal_joints, goal.pose)}
+
+    def plan_to(self, posture, parameters=None):
+        self.arm.set_start_state_to_current_state()
+        self.arm.set_goal_state(robot_state=posture)
+        return self.arm.plan(single_plan_parameters=parameters) if parameters else self.arm.plan()
+
+    def plan_vertical(self, goal, posture):
+        """Plan a straight line to `goal`, or a joint-space move to `posture` if it cannot."""
+        self.arm.set_start_state_to_current_state()
+        self.arm.set_goal_state(pose_stamped_msg=goal, pose_link=HAND)
+        plan = self.arm.plan(single_plan_parameters=self.straight)
+        if plan:
+            return plan, 'LIN'
+        return self.plan_to(posture, self.joint_space), 'PTP'
 
     def move_ready(self):
         self.arm.set_start_state_to_current_state()
@@ -87,20 +135,62 @@ class Arm:
         return self.execute(plan.trajectory, READY)
 
     def posture_for(self, goal, near_current=False):
-        """Return the arm posture nearest to READY (or to the current one) that reaches `goal`."""
-        state = RobotState(self.moveit.get_robot_model())
+        """Return the posture nearest to READY (or to the current one) that reaches `goal`."""
         if near_current:
             with self.scene.read_only() as scene:
-                seed = scene.current_state.get_joint_group_positions(ARM_GROUP)
+                seed = list(scene.current_state.get_joint_group_positions(ARM_GROUP))
         else:
             seed = READY
-        state.set_joint_group_positions(ARM_GROUP, seed)
-        state.update()
-        if not state.set_from_ik(ARM_GROUP, goal.pose, HAND, IK_TIMEOUT_S):
+        postures = self.postures_for(goal, seed)
+        if not postures:
             p = goal.pose.position
-            raise RuntimeError(f'no arm posture reaches ({p.x:.3f}, {p.y:.3f}, {p.z:.3f})')
-        state.update()
-        return state
+            raise RuntimeError(f'no arm posture clear of the joint limits reaches '
+                               f'({p.x:.3f}, {p.y:.3f}, {p.z:.3f})')
+        return postures[0]
+
+    def postures_for(self, goal, seed):
+        """
+        Return the distinct IK postures for `goal`, clear of limits, nearest `seed` first.
+
+        IK starts from `seed` once and then from seeds spread around it. From the same seed every
+        time it found the same posture, or at times none; from fully random seeds, only postures
+        too far from READY to use.
+        """
+        found = []
+        for attempt in range(IK_ATTEMPTS):
+            state = RobotState(self.moveit.get_robot_model())
+            spread = 0.0 if attempt == 0 else SEED_SPREAD_RAD
+            state.set_joint_group_positions(
+                ARM_GROUP, [q + random.uniform(-spread, spread) for q in seed])
+            state.update()
+            if not state.set_from_ik(ARM_GROUP, goal.pose, HAND, IK_TIMEOUT_S):
+                continue
+            joints = list(state.get_joint_group_positions(ARM_GROUP))
+            new = all(max(abs(a - b) for a, b in zip(joints, other)) > SAME_POSTURE_RAD
+                      for _, other, _ in found)
+            near_ready = max(abs(a - b) for a, b in zip(joints, READY)) <= MAX_FROM_READY_RAD
+            if new and near_ready and self.limit_margin(joints) >= LIMIT_MARGIN:
+                state.update()
+                found.append((max(abs(a - b) for a, b in zip(joints, seed)), joints, state))
+        return [state for _, _, state in sorted(found, key=lambda item: item[0])]
+
+    def posture_above(self, goal, below):
+        """Return a posture at `goal` with a plannable straight line down to `below`, and tries."""
+        postures = self.postures_for(goal, READY)
+        for tried, posture in enumerate(postures, start=1):
+            self.arm.set_start_state(robot_state=posture)
+            self.arm.set_goal_state(pose_stamped_msg=below, pose_link=HAND)
+            if self.arm.plan(single_plan_parameters=self.straight):
+                return posture, tried
+        p = goal.pose.position
+        raise RuntimeError(f'none of {len(postures)} arm postures at ({p.x:.3f}, {p.y:.3f}, '
+                           f'{p.z:.3f}) has a straight line down')
+
+    def limit_margin(self, joints):
+        """Return how close (rad) the nearest of these joint angles is to its limit."""
+        group = self.moveit.get_robot_model().get_joint_model_group(ARM_GROUP)
+        bounds = [b[0] for b in group.active_joint_model_bounds]
+        return min(min(q - b.min_position, b.max_position - q) for q, b in zip(joints, bounds))
 
     def execute(self, trajectory, goal_joints, hand_goal=None):
         """
@@ -166,6 +256,8 @@ class Arm:
     # ------------------------------------------------------------- planning scene
     def add_table(self):
         self.apply(box('table', TABLE_CENTER, TABLE_SIZE))
+        with self.scene.read_write() as scene:
+            scene.allowed_collision_matrix.set_entry('table', BASE_LINK, True)
 
     def add_cube(self, name, pose, size):
         self.apply(box(name, (pose.x, pose.y, pose.z), (size,) * 3, pose.yaw))
@@ -191,6 +283,20 @@ class Arm:
         with self.scene.read_write() as scene:
             scene.apply_collision_object(obj)
             scene.current_state.update()
+
+
+def end_joints(trajectory):
+    """Return the arm's joint angles at the end of a planned trajectory."""
+    last = trajectory[len(trajectory) - 1]
+    state = last[0] if isinstance(last, tuple) else last
+    return list(state.get_joint_group_positions(ARM_GROUP))
+
+
+def stray(trajectory, x, y):
+    """Return how far (mm) the planned hand path strays sideways from the vertical line at x, y."""
+    hands = (state.get_pose(HAND).position for state, _duration in trajectory)
+    off = (math.hypot(hand.x - x, hand.y - y) for hand in hands)
+    return round(max(off, default=0.0) * 1000, 1)
 
 
 def wait(node, future, timeout_s=30.0):
