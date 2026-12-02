@@ -36,6 +36,9 @@ GRIP_EFFORT = 20.0      # N; ample for a 0.1 kg cube at friction 1.0, below Fran
 # Short of the limit, a sideways shift raises one finger's force, lowers the other's, and is
 # pushed back.
 GRIP_DEPTH = 0.01       # m
+# A held cube is planned as this much smaller on every side. Picked off another cube, it rests on
+# it, and MoveIt saw the two touching and refused every move from there ("green_cube - red_cube").
+HELD_SHRINK = 0.002     # m
 # The table as a box for planning. Its top is 0.015 m above panda_link0, where the cubes rest in
 # Isaac (measured). It starts 0.15 m in front of the base, so MoveIt does not see the base in it.
 TABLE_TOP = 0.015
@@ -175,8 +178,8 @@ class Arm:
     def attach(self, name, pose, size):
         """Make the cube move with the hand in MoveIt's scene; the fingers may touch it."""
         attached = AttachedCollisionObject(link_name=HAND, touch_links=[HAND, *FINGERS])
-        attached.object = box(name, (pose.x, pose.y, pose.z), (size,) * 3, pose.yaw)
-        # Through the monitor, not inside read_write(): that crashed the process (segfault).
+        held = size - 2 * HELD_SHRINK
+        attached.object = box(name, (pose.x, pose.y, pose.z), (held,) * 3, pose.yaw)
         self.scene.process_attached_collision_object(attached)
 
     def detach(self, name):
