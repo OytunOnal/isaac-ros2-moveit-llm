@@ -6,7 +6,7 @@ which creates /Franka on a low table and /ActionGraph. Safe to run again; it put
 
     python isaacsim_send.py --file isaac/setup_scene.py
 
-It does six things:
+It does seven things:
   1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's joint
      drives do not, and the shoulder and elbow sagged 1-5 mrad, leaving the hand 1-4 mm from the goal.
      Gravity stays on for everything else in the scene.
@@ -22,6 +22,7 @@ It does six things:
      200 Hz the wrist error came back. So the right finger gets a drive like the left one, and every
      physics step copies the left finger's target to it. ROS still commands panda_finger_joint1.
   6. The arm back at "ready" with the fingers open (see put_arm_at_ready). Start MoveIt after this.
+  7. The table's true shape for collisions (see fit_table_collider).
 """
 import builtins
 
@@ -30,12 +31,13 @@ import omni.kit.app
 from omni.physx import get_physx_interface
 import omni.timeline
 import omni.usd
-from pxr import Gf, PhysxSchema, UsdGeom, UsdPhysics, UsdShade
+from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics, UsdShade
 import usdrt
 
 ROBOT = '/Franka'
 GRAPH = '/ActionGraph'
 CUBES = '/World/Cubes'
+TABLE = '/background/table_low_327'
 TRUTH_TOPIC = 'isaac_truth_tf'
 GRIPPER_TOPIC = 'isaac_gripper_commands'
 ARM_LINKS = ['panda_link7', 'panda_hand', 'panda_leftfinger', 'panda_rightfinger']
@@ -59,6 +61,21 @@ def compensate_gravity(stage):
     for link in links:
         PhysxSchema.PhysxRigidBodyAPI.Apply(link).CreateDisableGravityAttr(True)
     return len(links)
+
+
+def fit_table_collider(stage):
+    """
+    Collide with the table's own triangles instead of an approximation of them.
+
+    The sample scene gives the table a convex decomposition, which stood about 5 mm above its
+    visible top: cubes rested at 15.3 mm above panda_link0 while the table's top is at 10.4 mm,
+    and looked as if they floated. The table never moves, so PhysX can use its triangle mesh.
+    """
+    table = stage.GetPrimAtPath(TABLE)
+    meshes = [p for p in Usd.PrimRange(table) if p.HasAPI(UsdPhysics.MeshCollisionAPI)]
+    for mesh in meshes:
+        UsdPhysics.MeshCollisionAPI(mesh).GetApproximationAttr().Set('none')
+    return len(meshes)
 
 
 def drive_fingers_one_by_one(stage):
@@ -191,6 +208,7 @@ stage = omni.usd.get_context().get_stage()
 timeline = omni.timeline.get_timeline_interface()
 timeline.stop()
 count = compensate_gravity(stage)
+fit_table_collider(stage)
 if stage.GetPrimAtPath(f'{ROBOT}/panda_hand/{RIGHT}').HasAPI(PhysxSchema.PhysxMimicJointAPI, 'rotX'):
     drive_fingers_one_by_one(stage)
 mirror_finger_targets()

@@ -7,20 +7,26 @@ Free moves use OMPL; moves marked linear are the short vertical ones to a cube a
 
 The arm has seven joints, so one hand pose has many arm postures. A free move aims at the posture
 inverse kinematics finds nearest to "ready" (the arm upright, the elbow up), not wherever OMPL ends
-up. A linear move goes in a straight line (Pilz LIN). From some postures LIN cannot be planned (a
-joint would have to accelerate past its limit); then it goes to the posture nearest to where the
-arm is, in joint space (Pilz PTP). PTP is no straight line: near the robot's base the hand strayed
-19 mm sideways on a 0.1 m descent and knocked the cube, so it is the fallback, and every linear
-move reports which planner it used and how far its planned path strays (path_off_mm).
+up. A linear move goes in a straight line, from move_group's Cartesian path service: inverse
+kinematics every 5 mm, each step started from the last, so the joints cannot jump. Pilz LIN did
+this first and failed from many postures (its IK along the line jumped, asking a joint for 5.1
+rad/s^2 against 3.75). If there is no straight line, the move goes to the posture nearest to where
+the arm is, in joint space (Pilz PTP). PTP is no straight line: near the robot's base the hand
+strayed 19 mm sideways on a 0.1 m descent and knocked the cube, so a PTP path straying more than
+MAX_STRAY_MM is refused, and every linear move reports its planner and how far its path strays.
 """
+import copy
 import math
 import random
+from types import SimpleNamespace
 
 from control_msgs.action import ParallelGripperCommand
 from geometry_msgs.msg import Pose, PoseStamped
-from moveit.core.robot_state import RobotState
+from moveit.core.robot_state import RobotState, robotStateToRobotStateMsg
+from moveit.core.robot_trajectory import RobotTrajectory
 from moveit.planning import MoveItPy, PlanRequestParameters
 from moveit_msgs.msg import AttachedCollisionObject, CollisionObject
+from moveit_msgs.srv import GetCartesianPath
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -41,10 +47,11 @@ GRIP_DEPTH = 0.01       # m
 # it, and MoveIt saw the two touching and refused every move from there ("green_cube - red_cube").
 HELD_SHRINK = 0.002     # m
 # The whole table as a box for planning, in panda_link0: the sample scene's table spans x -0.17 to
-# 1.45 and y -1.59 to 1.59 there (measured from its bounds). Its top is 0.015 m above panda_link0,
-# where the cubes rest in Isaac (measured). The robot's base stands in it, which MoveIt is told to
-# allow. Modelling only the part in front of the base left the rest unknown to MoveIt.
-TABLE_TOP = 0.015
+# 1.45 and y -1.59 to 1.59 there (measured from its bounds). Its top is where the cubes rest in
+# Isaac, 1.4 mm below panda_link0 (measured, with the table's triangle mesh as its collider; see
+# isaac/setup_scene.py). The robot's base stands in it, which MoveIt is told to allow. Modelling
+# only the part in front of the base left the rest unknown to MoveIt.
+TABLE_TOP = -0.0014
 TABLE_SIZE = (1.62, 3.18, 0.04)
 TABLE_CENTER = (0.64, 0.0, TABLE_TOP - TABLE_SIZE[2] / 2)
 BASE_LINK = 'panda_link0'
@@ -66,6 +73,11 @@ LIMIT_MARGIN = 0.2      # rad
 # A vertical move whose planned path strays further than this from the line is not made: a PTP
 # fallback strayed 19 mm near the base and knocked the cube it was reaching for.
 MAX_STRAY_MM = 5.0
+# Straight lines: a waypoint every 5 mm; a joint moving more than 0.1 rad between two of them means
+# the IK solution jumped, and the line is refused. Slow, so a held cube is not shaken loose.
+LINE_STEP_M = 0.005
+LINE_JUMP_RAD = 0.1
+LINE_SPEED = 0.1        # velocity and acceleration scaling
 
 
 class Arm:
@@ -75,8 +87,8 @@ class Arm:
         self.moveit = moveit
         self.arm = moveit.get_planning_component(ARM_GROUP)
         self.scene = moveit.get_planning_scene_monitor()
-        self.straight = PlanRequestParameters(moveit, 'straight')
         self.joint_space = PlanRequestParameters(moveit, 'joint_space')
+        self.cartesian = node.create_client(GetCartesianPath, '/compute_cartesian_path')
         self.gripper = ActionClient(
             node, ParallelGripperCommand, '/panda_hand_controller/gripper_cmd')
 
@@ -101,7 +113,8 @@ class Arm:
         if not plan:
             kind = 'vertical path' if linear else 'path'
             raise RuntimeError(f'no {kind} to ({x:.3f}, {y:.3f}, {z:.3f})')
-        facts = {'planner': planner, 'path_off_mm': stray(plan.trajectory, x, y)} if linear else {}
+        facts = {'planner': planner, 'path_off_mm': stray(plan.trajectory, x, y),
+                 'planned_s': round(plan.trajectory.duration, 1)} if linear else {}
         if tried:
             facts['postures_tried'] = tried
         facts['yaw_deg'] = round(math.degrees(yaw), 1)
@@ -119,12 +132,33 @@ class Arm:
 
     def plan_vertical(self, goal):
         """Plan a straight line to `goal`, or else a joint-space move to the nearest posture."""
-        self.arm.set_start_state_to_current_state()
-        self.arm.set_goal_state(pose_stamped_msg=goal, pose_link=HAND)
-        plan = self.arm.plan(single_plan_parameters=self.straight)
-        if plan:
-            return plan, 'LIN'
+        with self.scene.read_only() as scene:
+            start = copy.copy(scene.current_state)
+        line = self.straight_line(start, goal)
+        if line is not None:
+            return SimpleNamespace(trajectory=line), 'cartesian'
         return self.plan_to(self.posture_for(goal, near_current=True), self.joint_space), 'PTP'
+
+    def straight_line(self, start, goal):
+        """Return a timed straight-line trajectory from `start` to `goal`, or None."""
+        request = GetCartesianPath.Request(
+            group_name=ARM_GROUP, link_name=HAND, waypoints=[goal.pose], max_step=LINE_STEP_M,
+            revolute_jump_threshold=LINE_JUMP_RAD, avoid_collisions=False,
+            max_velocity_scaling_factor=LINE_SPEED, max_acceleration_scaling_factor=LINE_SPEED)
+        request.header.frame_id = BASE
+        request.start_state = robotStateToRobotStateMsg(start)
+        if not self.cartesian.wait_for_service(timeout_sec=10.0):
+            raise RuntimeError('move_group has no /compute_cartesian_path: is MoveIt running?')
+        answer = wait(self.node, self.cartesian.call_async(request))
+        if answer.fraction < 0.999:
+            return None
+        line = RobotTrajectory(self.moveit.get_robot_model())
+        line.set_robot_trajectory_msg(start, answer.solution)
+        line.joint_model_group_name = ARM_GROUP   # without it MoveIt found no controller to run it
+        # The service returned waypoints without times (the controller aborted at once); time
+        # them here.
+        line.apply_totg_time_parameterization(LINE_SPEED, LINE_SPEED)
+        return line
 
     def move_ready(self):
         self.arm.set_start_state_to_current_state()
@@ -178,9 +212,7 @@ class Arm:
         """Return a posture at `goal` with a plannable straight line down to `below`, and tries."""
         postures = self.postures_for(goal, READY)
         for tried, posture in enumerate(postures, start=1):
-            self.arm.set_start_state(robot_state=posture)
-            self.arm.set_goal_state(pose_stamped_msg=below, pose_link=HAND)
-            if self.arm.plan(single_plan_parameters=self.straight):
+            if self.straight_line(posture, below) is not None:
                 return posture, tried
         p = goal.pose.position
         raise RuntimeError(f'none of {len(postures)} arm postures at ({p.x:.3f}, {p.y:.3f}, '

@@ -10,7 +10,8 @@ Work in progress. The plan:
 2. MoveIt 2 moving the arm to a pose, checked against Isaac (done)
 3. Pick and place cubes, positions taken from Isaac: 12 / 12 (done)
 4. Find the objects with the camera
-5. Commands in plain language through a language model
+5. Commands in plain language through a language model, up to shapes: "make a triangle", "build a
+   pyramid". The model picks the shape and which cube goes where; the code works out positions.
 6. Measurements, README, video
 
 ## Setup so far

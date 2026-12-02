@@ -251,8 +251,9 @@ def main():
     needed = {HAND_FRAME} | {job.cube for job in jobs} | {job.onto for job in jobs if job.onto}
     missing = truth.wait_for(needed)
     if missing:
-        raise SystemExit(f'no true pose of {", ".join(missing)} on /isaac_truth_tf: is Isaac '
-                         f'playing, and has isaac/setup_scene.py run?')
+        print(f'no true pose of {", ".join(missing)} on /isaac_truth_tf: is Isaac playing, and '
+              f'has isaac/setup_scene.py run?', flush=True)
+        os._exit(1)        # not SystemExit: the MoveItPy crash on teardown swallowed its message
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f'pick_place-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
