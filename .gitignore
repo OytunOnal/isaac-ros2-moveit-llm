@@ -1,0 +1,11 @@
+# colcon build output (the workspace itself lives in WSL)
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local recordings and scratch
+*.mkv
