@@ -74,10 +74,14 @@ LIMIT_MARGIN = 0.2      # rad
 # fallback strayed 19 mm near the base and knocked the cube it was reaching for.
 MAX_STRAY_MM = 5.0
 # Straight lines: a waypoint every 5 mm; a joint moving more than 0.1 rad between two of them means
-# the IK solution jumped, and the line is refused. Slow, so a held cube is not shaken loose.
+# the IK solution jumped, and the line is refused.
 LINE_STEP_M = 0.005
 LINE_JUMP_RAD = 0.1
-LINE_SPEED = 0.1        # velocity and acceleration scaling
+# Velocity and acceleration scaling of straight lines: full speed. Swept from 0.1 to 1.0 with three
+# tasks each, every task was placed within 0.2 mm, and the hand strayed sideways from the vertical
+# at most 0.4 mm at 0.1 and 2.3 mm at 1.0 (the open fingers clear a cube by 15 mm a side). Beyond
+# 0.7 a task got no faster: the per-move overhead dominates.
+LINE_SPEED = 1.0
 
 
 class Arm:

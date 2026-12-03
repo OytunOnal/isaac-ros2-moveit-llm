@@ -60,8 +60,8 @@ Isaac's ground truth for now; the camera comes later. Every task is judged in Is
 
 **12 / 12 placed** (`results/pick_place-20261203-164819.*`): every cube within 0.1 to 0.2 mm of its
 target, resting on the table or on the cube below (height error 0.0 mm), and the cube underneath a
-stack never moved (0.0 mm). 62 to 83 s per task, since Isaac runs at roughly 0.3 of real time on this
-laptop. An earlier 12 / 12 (`-20261202-201037.*`) had the cubes floating 17 mm above the table, see
+stack never moved (0.0 mm). 62 to 83 s per task there; with the viewport off and straight lines at
+full speed (below), the same twelve run one by one took 28 to 35 s each, all placed within 0.2 mm. An earlier 12 / 12 (`-20261202-201037.*`) had the cubes floating 17 mm above the table, see
 below; `-20261202-234904.*` is the 6 / 12 that followed the fix, before the inertia problem was found.
 
 Each task runs as a behaviour tree (py_trees, `task_tree.py`): a sequence of steps with a check that
@@ -117,6 +117,10 @@ to look at the robot in that state. Getting to 12 / 12 took these fixes, each fo
   `scripts/start_moveit.sh` waits for Isaac's clock, checks that the controllers came up and waits
   until move_group is ready. MoveItPy's own wait for joint states ran on sim time from time 0 and gave
   up as soon as the first `/clock` arrived (6 of 16 starts); it is off.
+- **Speed.** Drawing the viewport took most of each frame: the simulation runs at 0.34 of real time
+  at 1280x720, 0.56 at 640x360 and 0.85 with the viewport off (`isaac/viewport.py` switches between
+  off, dev and video). Straight lines ran at a tenth of full speed; swept from 0.1 to 1.0, every task
+  stayed within 0.2 mm and the hand strayed at most 2.3 mm sideways at full speed, so they run at 1.0.
 - **Lost messages.** As a Zenoh peer, Isaac announced itself at `[::1]`, which WSL cannot reach, and a
   new ROS process at times got nothing from it (2 of 5 tries). Started as a Zenoh client, everything
   goes through the router: 10 of 10.
@@ -147,7 +151,8 @@ Then, each session:
 
    The ROS 2 bridge extension (`isaacsim.ros2.bridge`) must load at start-up (Autoload in the
    Extension Manager). Load Window > Examples > Robotics Examples > ROS2 > MoveIt > Franka MoveIt,
-   press Play, and run `isaac/setup_scene.py` through the python_server.
+   press Play, and run `isaac/setup_scene.py` through the python_server. `isaac/viewport.py` with
+   `--arg mode=off|dev|video` trades what you see for speed (0.85, 0.56, 0.18 of real time).
 3. In WSL: `scripts/start_moveit.sh`. For your own commands, set `RMW_IMPLEMENTATION=rmw_zenoh_cpp`.
 
 ## Licence
