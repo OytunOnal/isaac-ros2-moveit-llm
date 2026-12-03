@@ -9,7 +9,7 @@ Work in progress. The plan:
 1. Isaac Sim and ROS 2 talking both ways (done)
 2. MoveIt 2 moving the arm to a pose, checked against Isaac (done)
 3. Pick and place cubes, positions taken from Isaac: 12 / 12 (done)
-4. Find the objects with the camera
+4. Find the cubes with a camera: 12 / 12 (done)
 5. Commands in plain language through a language model, up to shapes: "make a triangle", "build a
    pyramid". The model picks the shape and which cube goes where; the code works out positions.
 6. Measurements, README, video
@@ -55,24 +55,65 @@ from the first row), `-154608.*` (now).
 
 `ros2 launch franka_isaac_moveit pick_place.launch.py tasks:=eval/pick_place.yaml` runs twelve chained
 tasks: moves across the table (near the base, far out), a tower of three, taking it down, and one more
-stack. The gripper holds a cube by friction; nothing glues it to the hand. Cube positions come from
-Isaac's ground truth for now; the camera comes later. Every task is judged in Isaac afterwards.
+stack. The gripper holds a cube by friction; nothing glues it to the hand. The robot finds the cubes
+with an overhead camera and decides from its fingers whether it holds one; Isaac's ground truth only
+goes into the records and the verdict, given after every task.
 
-**12 / 12 placed** (`results/pick_place-20261203-164819.*`): every cube within 0.1 to 0.2 mm of its
-target, resting on the table or on the cube below (height error 0.0 mm), and the cube underneath a
-stack never moved (0.0 mm). 62 to 83 s per task there; with the viewport off and straight lines at
-full speed (below), the same twelve run one by one took 28 to 35 s each, all placed within 0.2 mm. An earlier 12 / 12 (`-20261202-201037.*`) had the cubes floating 17 mm above the table, see
-below; `-20261202-234904.*` is the 6 / 12 that followed the fix, before the inertia problem was found.
+**12 / 12 placed from the camera** (`results/pick_place-20261203-190522.*`): every cube within 0.4
+to 1.3 mm of its target, resting on the table or on the cube below (height error 0.0 mm), and the
+cube underneath a stack never moved (0.0 mm). The camera saw the cubes 0.1 to 1.4 mm from where
+they were, and that is most of the placing error: with positions taken straight from Isaac
+(`source:=truth`, `results/pick_place-20261203-164819.*`) the same twelve ended within 0.1 to 0.2 mm.
 
-Each task runs as a behaviour tree (py_trees, `task_tree.py`): a sequence of steps with a check that
-the cube rose with the hand, and a recovery branch that puts a held cube down before letting go. When
-a task ends, the tree is printed with every node's outcome, here for a target out of reach:
+| task | goal | camera off by (mm) | placed off by (mm) |
+|---|---|---|---|
+| m1 | red to (0.35, -0.05) | 0.7 | 0.7 |
+| m2 | blue to (0.60, -0.15) | 0.7 | 0.7 |
+| m3 | green to (0.40, 0.15) | 0.6 | 0.7 |
+| m4 | red to (0.55, 0.10) | 1.1 | 1.1 |
+| m5 | blue to (0.30, -0.20), near the base | 0.5 | 0.6 |
+| m6 | green to (0.65, 0.20), far out | 0.8 | 0.4 |
+| s1 | red on blue | 0.8, 0.9 | 0.9 |
+| s2 | green on red: a tower of three | 0.5, 1.2 | 1.3 |
+| m7 | green to (0.45, 0.25), off the tower | 1.4 | 0.6 |
+| m8 | red to (0.45, -0.15) | 1.2 | 1.0 |
+| m9 | blue to (0.55, 0.05) | 0.9 | 0.7 |
+| s3 | red on green | 0.1, 0.5 | 0.4 |
+
+The camera costs time: drawing it slows the simulation from 0.85 to 0.36 of real time with the
+viewport off, and clearing the arm out of its view before each task adds about 10 s; 60 to 72 s per
+task, against 28 to 35 s from the truth. Earlier result files: `-20261202-201037.*` (12 / 12 with
+the cubes floating 17 mm above the table, see below) and `-20261202-234904.*` (the 6 / 12 that
+followed that fix, before the inertia problem was found).
+
+### The camera
+
+`isaac/setup_scene.py` puts an RGB-D camera 1 m above the table, looking straight down (640x480,
+about 1.6 mm a pixel), and publishes its images to ROS. `cube_finder` takes the largest patch of
+each cube's colour, then the top face: what lies level with that patch's nearest pixel, by depth.
+The face's centre and depth give the cube's position, its rotation the yaw (a cube turned 20
+degrees read 20.0). Three things it took, each seen in a frame:
+
+- **Near clip.** USD's default near clip is 1 stage unit, here 1 m, so nothing closer than the table
+  was drawn and the cubes showed only as their shadows.
+- **The robot's lights.** The arm carries small blue and green lights, nearer the camera than any
+  cube, and they were taken for top faces until the largest patch of a colour counted as the cube.
+- **Glare.** Under the lamp a top face showed almost white, and only the sides kept their colour;
+  the top face is now found by depth, the colour only says which cube it is.
+
+Pixel centres (index + 0.5) removed a 0.9 mm bias. Two saved frames, one with the glare, test the
+finder without Isaac (`test/test_cube_finder.py`).
+
+Each task runs as a behaviour tree (py_trees, `task_tree.py`): a sequence of steps (the first clears
+the arm out of the camera's view and waits for fresh cube poses) with a check that the fingers hold
+the cube after the lift, and a recovery branch that puts a held cube down before letting go. When a
+task ends, the tree is printed with every node's outcome, here for a target out of reach:
 
 ```
 {o} task [✓]
     {-} pick and place [✕]
-        --> open [✓]  ...  --> lift [✓]
-        --> rose with hand? [✓]
+        --> look [✓]  ...  --> lift [✓]
+        --> holding? [✓]
         --> carry [✕]
         --> lower [-]  ...  --> withdraw [-]
     {-} recover [✓]
