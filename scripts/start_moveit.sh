@@ -34,7 +34,7 @@ wait_for_clock() {
 
 stop_moveit() {
     pkill -INT -f "moveit.launch.py"; sleep 5
-    pkill -9 -f "move_group|ros2_control_node|robot_state_publisher|static_transform|spawner|rviz2"
+    pkill -9 -f "move_group|ros2_control_node|robot_state_publisher|static_transform|spawner|rviz2|cube_finder"
 }
 
 start_moveit() {

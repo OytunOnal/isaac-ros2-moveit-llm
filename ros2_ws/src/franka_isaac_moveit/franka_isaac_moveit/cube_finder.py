@@ -14,6 +14,7 @@ tower) is not published, and readers keep its last pose.
 """
 from dataclasses import dataclass
 import math
+import time
 
 import cv2
 import numpy as np
@@ -22,6 +23,9 @@ CUBE_SIZE = 0.05            # m, as in isaac/setup_scene.py
 TOP_FACE_DEPTH = 0.004      # m: pixels this close to the nearest one belong to the top face
 MIN_TOP_PIXELS = 200        # a whole top face is about 900 pixels; fewer means partly hidden
 MIN_COLOUR_PIXELS = 100     # of a cube's hue, sides included
+# Frames looked at per second (wall clock). Every frame, some 20 a second, took two to three CPU
+# cores and slowed Isaac; pick_place only needs fresh poses when it looks, once a task.
+RATE_HZ = 2.0
 NEAR_PIXELS = 61            # side of the square round the coloured patch to look in: two cubes
 SATURATION, VALUE = 100, 60  # the table and the robot are grey: low saturation
 HUES = {                    # OpenCV hue, 0-179
@@ -118,6 +122,10 @@ def main():
             return
         if depth.header.stamp != msg.header.stamp:      # colour and depth of the same frame only
             return
+        now = time.monotonic()
+        if now - state.get('last', 0.0) < 1.0 / RATE_HZ:
+            return
+        state['last'] = now
         cubes = find_cubes(bridge.imgmsg_to_cv2(msg, 'rgb8'),
                            bridge.imgmsg_to_cv2(depth, '32FC1'), state['k'], *state['camera'])
         transforms = []
