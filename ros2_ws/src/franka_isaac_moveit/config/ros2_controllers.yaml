@@ -3,6 +3,11 @@
 controller_manager:
   ros__parameters:
     update_rate: 100  # Hz
+    # ISAAC: the controller manager's own joint-limit clamp moved commands away from both the
+    # trajectory and the arm (joint 1: actual -0.617, command -0.616, "limited" to -0.529), and a
+    # 0.96 rad move stopped 0.11 rad short of its goal. MoveIt already times every trajectory to
+    # the joint limits, so the clamp is off.
+    enforce_command_limits: false
 
     panda_arm_controller:
       type: joint_trajectory_controller/JointTrajectoryController

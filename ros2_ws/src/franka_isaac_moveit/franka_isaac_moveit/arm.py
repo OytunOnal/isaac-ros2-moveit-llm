@@ -113,8 +113,9 @@ class Arm:
         if not plan:
             kind = 'vertical path' if linear else 'path'
             raise RuntimeError(f'no {kind} to ({x:.3f}, {y:.3f}, {z:.3f})')
-        facts = {'planner': planner, 'path_off_mm': stray(plan.trajectory, x, y),
-                 'planned_s': round(plan.trajectory.duration, 1)} if linear else {}
+        facts = {'planner': planner, 'path_off_mm': stray(plan.trajectory, x, y)} if linear else {}
+        facts['planned_s'] = round(plan.trajectory.duration, 1)
+        facts['swing_rad'] = round(self.swing(end_joints(plan.trajectory)), 2)
         if tried:
             facts['postures_tried'] = tried
         facts['yaw_deg'] = round(math.degrees(yaw), 1)
@@ -123,7 +124,7 @@ class Arm:
                                f'vertical line, more than {MAX_STRAY_MM}')
         goal_joints = end_joints(plan.trajectory)
         facts['limit_margin_rad'] = round(self.limit_margin(goal_joints), 2)
-        return {**facts, **self.execute(plan.trajectory, goal_joints, goal.pose)}
+        return self.execute(plan.trajectory, goal_joints, goal.pose, facts)
 
     def plan_to(self, posture, parameters=None):
         self.arm.set_start_state_to_current_state()
@@ -209,8 +210,15 @@ class Arm:
         return [state for _, _, state in sorted(found, key=lambda item: item[0])]
 
     def posture_above(self, goal, below):
-        """Return a posture at `goal` with a plannable straight line down to `below`, and tries."""
-        postures = self.postures_for(goal, READY)
+        """
+        Return a posture at `goal` with a plannable straight line down to `below`, and tries.
+
+        Candidates come from seeds around READY, then the one needing the least joint motion from
+        where the arm is goes first: ranked by distance from READY, a 0.1 m carry swung joints 1
+        and 3 by 0.7-1.2 rad, and Isaac's drives fell 0.15 rad behind such a swing.
+        """
+        postures = sorted(self.postures_for(goal, READY),
+                          key=lambda state: self.swing(state.get_joint_group_positions(ARM_GROUP)))
         for tried, posture in enumerate(postures, start=1):
             if self.straight_line(posture, below) is not None:
                 return posture, tried
@@ -224,17 +232,24 @@ class Arm:
         bounds = [b[0] for b in group.active_joint_model_bounds]
         return min(min(q - b.min_position, b.max_position - q) for q, b in zip(joints, bounds))
 
-    def execute(self, trajectory, goal_joints, hand_goal=None):
+    def swing(self, goal_joints):
+        """Return the largest joint change (rad) from where the arm is to `goal_joints`."""
+        with self.scene.read_only() as scene:
+            now = scene.current_state.get_joint_group_positions(ARM_GROUP)
+        return max(abs(a - b) for a, b in zip(now, goal_joints))
+
+    def execute(self, trajectory, goal_joints, hand_goal=None, planned=None):
         """
         Run a trajectory; raise unless the controller reports the arm there. Return what happened.
 
         The controller reports success once every joint is within 2 mrad of its goal. Either way,
-        the step record gets the joint furthest off and, for a hand goal, how far the hand is from
-        it, worked out from the measured joint angles (ROS and Isaac agree on that to 0.02 mm, see
-        check_kinematics).
+        the step record gets what was planned (`planned`), the joint furthest off and, for a hand
+        goal, how far the hand is from it, worked out from the measured joint angles (ROS and Isaac
+        agree on that to 0.02 mm, see check_kinematics).
         """
         status = self.moveit.execute(trajectory, controllers=[])
-        facts = {'controller': str(status.status), **self.joint_error(goal_joints)}
+        facts = {**(planned or {}), 'controller': str(status.status),
+                 **self.joint_error(goal_joints)}
         if hand_goal is not None:
             distance, angle = self.hand_error(hand_goal)
             facts.update(hand_off_mm=round(distance * 1000, 2),

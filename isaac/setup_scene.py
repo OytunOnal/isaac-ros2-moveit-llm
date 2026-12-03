@@ -5,8 +5,9 @@ Run through the python_server after loading the Franka MoveIt sample (ROS2 > Mov
 which creates /Franka on a low table and /ActionGraph. Safe to run again; it puts the cubes back:
 
     python isaacsim_send.py --file isaac/setup_scene.py
+    python isaacsim_send.py --file isaac/setup_scene.py --arg fit_table=no   (leave the table as loaded)
 
-It does seven things:
+It does eight things:
   1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's joint
      drives do not, and the shoulder and elbow sagged 1-5 mrad, leaving the hand 1-4 mm from the goal.
      Gravity stays on for everything else in the scene.
@@ -23,6 +24,7 @@ It does seven things:
      physics step copies the left finger's target to it. ROS still commands panda_finger_joint1.
   6. The arm back at "ready" with the fingers open (see put_arm_at_ready). Start MoveIt after this.
   7. The table's true shape for collisions (see fit_table_collider).
+  8. Link inertias PhysX works out from each link's mass and shape (see fit_link_inertia).
 """
 import builtins
 
@@ -76,6 +78,23 @@ def fit_table_collider(stage):
     for mesh in meshes:
         UsdPhysics.MeshCollisionAPI(mesh).GetApproximationAttr().Set('none')
     return len(meshes)
+
+
+def fit_link_inertia(stage):
+    """
+    Let PhysX work out each arm link's inertia from its mass and collision shape.
+
+    The asset authors inertias of about 1e-6 kg m^2 for links of 1-3 kg, around 1/10000 of the
+    real arm's. With them, moving joints 2 and 3 together (as a carry did) pushed joint 1 away
+    from a constant target: 226 mrad after the move, still growing, with ROS switched off and no
+    cube in hand (replayed step by step in Isaac). With computed inertias it stayed within 1 mrad.
+    """
+    links = [p for p in stage.Traverse()
+             if str(p.GetPath()).startswith(f'{ROBOT}/') and p.HasAPI(UsdPhysics.RigidBodyAPI)
+             and p.HasAPI(UsdPhysics.MassAPI)]
+    for link in links:
+        UsdPhysics.MassAPI(link).GetDiagonalInertiaAttr().Set(Gf.Vec3f(0, 0, 0))   # 0 = compute
+    return len(links)
 
 
 def drive_fingers_one_by_one(stage):
@@ -208,7 +227,9 @@ stage = omni.usd.get_context().get_stage()
 timeline = omni.timeline.get_timeline_interface()
 timeline.stop()
 count = compensate_gravity(stage)
-fit_table_collider(stage)
+fit_link_inertia(stage)
+if str(globals().get('fit_table', 'yes')) != 'no':
+    fit_table_collider(stage)
 if stage.GetPrimAtPath(f'{ROBOT}/panda_hand/{RIGHT}').HasAPI(PhysxSchema.PhysxMimicJointAPI, 'rotX'):
     drive_fingers_one_by_one(stage)
 mirror_finger_targets()

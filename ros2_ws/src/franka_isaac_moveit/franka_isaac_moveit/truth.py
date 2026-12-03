@@ -46,8 +46,13 @@ class Truth:
         while time.monotonic() < end:
             rclpy.spin_once(self._node, timeout_sec=0.05)
 
-    def wait_for(self, frames, timeout_s=15.0):
-        """Wait until Isaac has published every one of `frames`; return the ones still missing."""
+    def wait_for(self, frames, timeout_s=60.0):
+        """
+        Wait until Isaac has published every one of `frames`; return the ones still missing.
+
+        A new process can take about 20 s to discover Isaac's publishers over Zenoh, so 15 s at
+        times ran out with Isaac publishing.
+        """
         end = time.monotonic() + timeout_s
         while time.monotonic() < end:
             self.refresh()

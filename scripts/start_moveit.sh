@@ -16,7 +16,7 @@ CONTROLLERS=3
 CLOCK_ADVANCE_S=3      # seconds of sim time /clock must advance before MoveIt starts
 
 sim_seconds() {
-    timeout 5 ros2 topic echo --no-daemon --once --field clock.sec /clock rosgraph_msgs/msg/Clock \
+    timeout -k 2 5 ros2 topic echo --no-daemon --once --field clock.sec /clock rosgraph_msgs/msg/Clock \
         2>/dev/null | head -1
 }
 
