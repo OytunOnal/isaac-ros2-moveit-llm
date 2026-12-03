@@ -59,9 +59,9 @@ stack. The gripper holds a cube by friction; nothing glues it to the hand. The r
 with an overhead camera and decides from its fingers whether it holds one; Isaac's ground truth only
 goes into the records and the verdict, given after every task.
 
-**12 / 12 placed from the camera** (`results/pick_place-20261203-190522.*`): every cube within 0.4
-to 1.3 mm of its target, resting on the table or on the cube below (height error 0.0 mm), and the
-cube underneath a stack never moved (0.0 mm). The camera saw the cubes 0.1 to 1.4 mm from where
+**12 / 12 placed from the camera** (`results/pick_place-20261204-015111.*`): every cube within 0.1
+to 1.5 mm of its target, resting on the table or on the cube below (height error 0.0 mm), and the
+cube underneath a stack moved at most 0.1 mm. The camera saw the cubes 0.0 to 1.6 mm from where
 they were, and that is most of the placing error: with positions taken straight from Isaac
 (`source:=truth`, `results/pick_place-20261203-164819.*`) the same twelve ended within 0.1 to 0.2 mm.
 
@@ -69,22 +69,24 @@ they were, and that is most of the placing error: with positions taken straight 
 |---|---|---|---|
 | m1 | red to (0.35, -0.05) | 0.7 | 0.7 |
 | m2 | blue to (0.60, -0.15) | 0.7 | 0.7 |
-| m3 | green to (0.40, 0.15) | 0.6 | 0.7 |
-| m4 | red to (0.55, 0.10) | 1.1 | 1.1 |
-| m5 | blue to (0.30, -0.20), near the base | 0.5 | 0.6 |
-| m6 | green to (0.65, 0.20), far out | 0.8 | 0.4 |
-| s1 | red on blue | 0.8, 0.9 | 0.9 |
-| s2 | green on red: a tower of three | 0.5, 1.2 | 1.3 |
-| m7 | green to (0.45, 0.25), off the tower | 1.4 | 0.6 |
-| m8 | red to (0.45, -0.15) | 1.2 | 1.0 |
+| m3 | green to (0.40, 0.15) | 0.7 | 0.7 |
+| m4 | red to (0.55, 0.10) | 0.4 | 0.2 |
+| m5 | blue to (0.30, -0.20), near the base | 0.6 | 0.6 |
+| m6 | green to (0.65, 0.20), far out | 0.8 | 0.5 |
+| s1 | red on blue | 0.9, 0.9 | 1.5 |
+| s2 | green on red: a tower of three | 1.0, 0.6 | 1.3 |
+| m7 | green to (0.45, 0.25), off the tower | 1.6 | 1.1 |
+| m8 | red to (0.45, -0.15) | 0.6 | 0.1 |
 | m9 | blue to (0.55, 0.05) | 0.9 | 0.7 |
-| s3 | red on green | 0.1, 0.5 | 0.4 |
+| s3 | red on green | 0.8, 0.0 | 0.8 |
 
-The camera costs time: drawing it slows the simulation from 0.85 to 0.36 of real time with the
-viewport off, and clearing the arm out of its view before each task adds about 10 s; 60 to 72 s per
-task, against 28 to 35 s from the truth. Earlier result files: `-20261202-201037.*` (12 / 12 with
-the cubes floating 17 mm above the table, see below) and `-20261202-234904.*` (the 6 / 12 that
-followed that fix, before the inertia problem was found).
+47 to 56 s per task, with rviz running and the viewport off; clearing the arm out of the camera's
+view before each task takes about 9 s of that. A first camera run took 60 to 72 s: four leftover
+cube finders, each reading every frame, had taken some twelve CPU cores from Isaac. With them gone,
+the camera's own rendering costs 2 to 6 %, and rviz about 19 %. Earlier result files:
+`-20261203-190522.*` (that slow run, also 12 / 12), `-20261202-201037.*` (12 / 12 with the cubes
+floating 17 mm above the table, see below) and `-20261202-234904.*` (the 6 / 12 that followed that
+fix, before the inertia problem was found).
 
 ### The camera
 
