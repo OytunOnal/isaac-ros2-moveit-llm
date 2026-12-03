@@ -59,6 +59,8 @@ DROP_HEIGHT = 0.005  # m above the table, so a cube settles onto it instead of s
 LEFT, RIGHT = 'panda_finger_joint1', 'panda_finger_joint2'
 READY = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]   # the SRDF's "ready" posture, rad
 FINGERS_OPEN = 0.04  # m per finger
+PHYSICS_READY_FRAMES = 60
+SETTLE_FRAMES = 5
 CAMERA = '/World/overhead_camera'
 CAMERA_AT = (0.50, 0.05, 1.0)   # m in panda_link0: above the cubes' area, 1 m over the table
 CAMERA_IMAGE = (640, 480)       # about 1.6 mm a pixel on the table; a cube is some 30 pixels wide
@@ -138,7 +140,7 @@ def mirror_finger_targets():
         on_step, pre_step=True, order=0)
 
 
-def put_arm_at_ready():
+async def put_arm_at_ready():
     """
     Start the arm at "ready" with the fingers open, positions and targets both.
 
@@ -149,7 +151,7 @@ def put_arm_at_ready():
     itself down. Started at ready, there is nothing to swing.
     """
     from isaacsim.core.experimental.prims import Articulation
-    arm = Articulation(ROBOT)
+    arm = await arm_physics(Articulation)
     names = list(arm.dof_names)
     home = arm.get_dof_positions().numpy()
     for name, value in zip([f'panda_joint{i}' for i in range(1, 8)], READY):
@@ -158,6 +160,27 @@ def put_arm_at_ready():
     arm.set_dof_positions(home)
     arm.set_dof_position_targets(home)
     return [round(float(v), 3) for v in home[0]]
+
+
+async def arm_physics(Articulation):
+    """
+    Return the arm's physics view once Isaac has made one, playing it again if it did not.
+
+    Since the camera came, Play right after the scene edits at times left Isaac without physics
+    views (SimulationManager had none, frames later), and the setup stopped half way. Edits now
+    settle for a few frames first; if the views still do not come, Stop and Play makes them.
+    """
+    app = omni.kit.app.get_app()
+    for attempt in range(2):
+        for _ in range(PHYSICS_READY_FRAMES):
+            await app.next_update_async()
+            arm = Articulation(ROBOT)
+            if arm.is_physics_tensor_entity_valid():
+                return arm
+        timeline.stop()
+        await app.next_update_async()
+        timeline.play()
+    raise RuntimeError('Isaac made no physics views for the arm after Play, twice')
 
 
 def base_to_world(stage):
@@ -292,8 +315,9 @@ publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for
               + [CAMERA])
 publish_camera()
 listen_for_gripper()
+for _ in range(SETTLE_FRAMES):         # let the edits settle before Play (see arm_physics)
+    await omni.kit.app.get_app().next_update_async()
 timeline.play()
-await omni.kit.app.get_app().next_update_async()     # the physics views exist once it plays
-start = put_arm_at_ready()
+start = await put_arm_at_ready()
 print(f'Gravity off on {count} arm links; cubes {", ".join(cubes)}; true poses on /{TRUTH_TOPIC}; '
       f'arm at ready, fingers open: {start}')

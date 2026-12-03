@@ -8,7 +8,8 @@ from its demo.launch.py:
   - every node runs on Isaac's /clock: Isaac runs slower than real time on this laptop (0.3-0.8x),
     and on the wall clock a trajectory ends while the arm in Isaac is still on its way;
   - the arm controller waits until the arm has really arrived (config/ros2_controllers.yaml), and
-    MoveIt's wall-clock execution watchdog is off (see moveit_setup.EXECUTION).
+    MoveIt's wall-clock execution watchdog is off (see moveit_setup.EXECUTION);
+  - cube_finder publishes where the overhead camera sees the cubes, on /cube_poses.
 
     ros2 launch franka_isaac_moveit moveit.launch.py [rviz:=false]
 """
@@ -58,4 +59,5 @@ def generate_launch_description():
         move_group,
         rviz,
         *controller_nodes(controllers_yaml),
+        Node(package='franka_isaac_moveit', executable='cube_finder', output='log'),
     ])

@@ -1,8 +1,9 @@
 """
-Where things really are in Isaac Sim, read from /isaac_truth_tf (see isaac/setup_scene.py).
+Poses of things relative to panda_link0, the frame MoveIt plans in, kept as they arrive.
 
-Poses are relative to panda_link0, the frame MoveIt plans in. They are used to tell the arm where a
-cube is, until the camera does that, and to judge every result.
+Read from /isaac_truth_tf, they are where things really are in Isaac Sim (isaac/setup_scene.py),
+used to judge every result. Read from /cube_poses, they are where the camera sees the cubes
+(cube_finder.py), used to plan when pick_place runs with source:=camera.
 """
 from dataclasses import dataclass
 import math
@@ -28,17 +29,29 @@ class Pose:
 
 
 class Truth:
-    """Keeps the latest true pose of every frame Isaac publishes."""
+    """Keeps the latest pose of every frame published on `topic`, and when it came."""
 
-    def __init__(self, node: Node):
+    def __init__(self, node: Node, topic=TOPIC):
         self._node = node
         self._poses = {}
-        node.create_subscription(TFMessage, TOPIC, self._on_message, 10)
+        self._when = {}
+        node.create_subscription(TFMessage, topic, self._on_message, 10)
 
     def _on_message(self, msg):
         for t in msg.transforms:
             if t.header.frame_id == BASE:
                 self._poses[t.child_frame_id] = to_pose(t.transform)
+                self._when[t.child_frame_id] = time.monotonic()
+
+    def wait_since(self, frames, since, timeout_s=10.0):
+        """Wait until each of `frames` came again after `since` (monotonic); return the rest."""
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            self.refresh(0.1)
+            missing = sorted(f for f in frames if self._when.get(f, 0.0) <= since)
+            if not missing:
+                return []
+        return missing
 
     def refresh(self, seconds=0.3):
         """Take in the messages that arrived since the last call; nothing else spins the node."""

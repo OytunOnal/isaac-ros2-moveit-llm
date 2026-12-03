@@ -3,8 +3,9 @@ One pick-and-place task as a behaviour tree (py_trees).
 
     ? task
     ├── → pick and place
+    │   ├── look                with the camera: the arm out of view, fresh cube poses
     │   ├── open, approach, descend, grip, lift
-    │   ├── rose with hand?     the cube went up with the hand, by Isaac's truth
+    │   ├── holding?            the fingers rest on a cube's faces, not closed on nothing
     │   └── carry, lower, release, withdraw
     └── → recover               only if a step above failed
         ├── ? put down if held
@@ -14,7 +15,8 @@ One pick-and-place task as a behaviour tree (py_trees).
         └── to ready
 
 A sequence (→) runs its children in order and stops at the first that fails; a selector (?) tries
-its children in order and stops at the first that succeeds. Every node is a step of the task's
+its children in order and stops at the first that succeeds. The checks use what the robot can
+sense (its fingers), not Isaac's truth. Every node is a step of the task's
 record (steps.py), so each prints one line as it ends, and the tree with every node's outcome is
 kept with the result.
 
@@ -27,7 +29,7 @@ import time
 import py_trees
 from py_trees.common import Status
 
-PICK = ['approach', 'descend', 'grip', 'lift']        # after 'open' (work.open_fingers)
+PICK = ['approach', 'descend', 'grip', 'lift']        # after look and open (work.open_fingers)
 PLACE = ['carry', 'lower', 'release', 'withdraw']
 
 
@@ -76,9 +78,10 @@ def task_tree(work, steps):
         return Act(name, getattr(work, name.replace(' ', '_')), steps)
 
     pick_place = py_trees.composites.Sequence('pick and place', memory=True, children=[
+        act('look'),
         Act('open', work.open_fingers, steps),
         *[act(name) for name in PICK],
-        Check('rose with hand?', work.rose_with_hand, steps, must=True),
+        Check('holding?', work.holding, steps, must=True),
         *[act(name) for name in PLACE],
     ])
     put_down_if_held = py_trees.composites.Selector('put down if held', memory=True, children=[

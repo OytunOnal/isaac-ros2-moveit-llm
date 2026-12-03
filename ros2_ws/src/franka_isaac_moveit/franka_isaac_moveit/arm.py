@@ -304,6 +304,11 @@ class Arm:
         return {'fingers_mm': round(result.state.position[0] * 1000, 1),
                 'stalled': result.stalled}
 
+    def finger_position(self):
+        """Return where the fingers are now (m per finger), from the joint states."""
+        with self.scene.read_only() as scene:
+            return scene.current_state.joint_positions[FINGER_JOINT]
+
     # ------------------------------------------------------------- planning scene
     def add_table(self):
         self.apply(box('table', TABLE_CENTER, TABLE_SIZE))

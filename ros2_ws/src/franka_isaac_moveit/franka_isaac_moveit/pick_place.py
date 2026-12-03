@@ -39,7 +39,9 @@ PLACED_XY = 0.01        # m: a cube this close to its target counts as placed
 PLACED_Z = CUBE_SIZE / 4  # m: further off in height, it is tilted or not resting where it should
 BASE_MOVED = 0.005      # m: stacking fails if the cube underneath was pushed further than this
 LIFTED_Z = 0.05         # m: the cube must rise at least this far with the hand to count as held
-HELD_GAP = 0.02         # m: a cube this close to where the fingers hold one is in the fingers
+# m per finger: holding a cube, each finger rests on a face, 25 mm out; with nothing between them
+# they close on to their target, 15 mm (see Arm.close_fingers).
+HOLDING = (CUBE_SIZE / 2 - 0.005, CUBE_SIZE / 2 + 0.005)
 HAND_FRAME = 'panda_hand'
 NONE = 'none'           # an unset argument: launch drops empty strings from the command line
 
@@ -75,28 +77,34 @@ class Result:
 
 class PickPlace:
 
-    def __init__(self, arm: Arm, truth: Truth, until=''):
+    def __init__(self, arm: Arm, truth: Truth, until='', seen: Truth = None):
+        """
+        Run tasks with `arm`, planning from `seen` and recording and judging by `truth`.
+
+        `truth` is Isaac's ground truth. `seen` is where the robot believes the cubes are: the
+        camera's /cube_poses, or the truth itself if None.
+        """
         self.arm = arm
         self.truth = truth
+        self.seen = seen or truth
+        self.camera = seen is not None
         self.until = until
         self.steps = None
 
     def sync_scene(self):
-        """Give MoveIt the table and every cube where Isaac has them now."""
+        """Give MoveIt the table and every cube where the robot believes they are."""
         self.arm.add_table()
-        for frame in self.truth.frames():
+        for frame in self.seen.frames():
             if frame.endswith('_cube'):
-                self.arm.add_cube(frame, self.truth.pose(frame), CUBE_SIZE)
+                self.arm.add_cube(frame, self.seen.pose(frame), CUBE_SIZE)
 
-    def is_held(self, name):
-        """Tell whether the cube sits between the fingers, where a gripped cube would be."""
-        cube, hand = self.truth.pose(name), self.truth.pose(HAND_FRAME)
-        gripped_z = hand.z - FINGERTIP - TIP_CLEARANCE + CUBE_SIZE / 2
-        return cube.distance_xy(hand.x, hand.y) < HELD_GAP and abs(cube.z - gripped_z) < HELD_GAP
+    def holding(self):
+        """Tell from the fingers whether they hold a cube, and where they are (mm)."""
+        finger = self.arm.finger_position()
+        return HOLDING[0] <= finger <= HOLDING[1], round(finger * 1000, 1)
 
-    def lower_held_cube(self, name):
+    def lower_held_cube(self, yaw):
         hand = self.arm.hand_pose().position
-        yaw = self.truth.pose(name).yaw
         return self.arm.move_hand(hand.x, hand.y, TABLE_TOP + RELEASE + TIP_CLEARANCE + FINGERTIP,
                                   yaw, linear=True)
 
@@ -110,19 +118,16 @@ class PickPlace:
         """Run one task through its behaviour tree (task_tree.py), then judge it in Isaac."""
         start = time.monotonic()
         self.steps = Steps(task.label, lambda: self.snapshot(task.cube), self.until)
-        base = self.truth.pose(task.onto) if task.onto else None
+        base = self.truth.pose(task.onto) if task.onto else None      # judged by the truth
         target = (base.x, base.y) if base else tuple(task.to)
         bottom_z = base.z + CUBE_SIZE / 2 if base else TABLE_TOP
-        moves = Moves(self, task.cube, target, bottom_z)
+        moves = Moves(self, task)
         tree = task_tree(moves, self.steps)
         failure = ''
         try:
-            self.sync_scene()
             tree.tick_once()
         except Stop as stop:                    # asked to halt here: leave the robot as it is
             failure = f'stopped after {stop}'
-        except RuntimeError as error:           # MoveIt's scene could not be set up
-            failure = str(error)
         if not failure and tree.children[0].status != Status.SUCCESS:
             failure = self.steps.why() or 'pick and place failed'
         drawing = picture(tree)
@@ -141,25 +146,47 @@ class Moves:
     The steps and checks of one task, for its behaviour tree: one method per tree node.
 
     A step returns its facts or raises RuntimeError (no path, or a controller refused); a check
-    returns (answer, facts). Heights and the hand's yaw are worked out when their step starts, from
-    where Isaac has the cube then.
+    returns (answer, facts). Where to go comes from what the robot sees (PickPlace.seen), worked
+    out when the step starts; Isaac's truth only goes into the records.
     """
 
-    def __init__(self, task: PickPlace, name, target, bottom_z):
-        self.task, self.arm, self.truth = task, task.arm, task.truth
-        self.name = name
-        self.x, self.y = target
-        self.place_z = bottom_z + RELEASE + TIP_CLEARANCE + FINGERTIP   # hand height to let go
+    def __init__(self, task: PickPlace, job: Task):
+        self.task, self.arm, self.truth, self.seen = task, task.arm, task.truth, task.seen
+        self.job = job
+        self.name = job.cube
+        self.x = self.y = self.place_z = None   # where to put the cube, from `look`
+        self.bottom_z = None
         self.cube = None        # where the cube was when the pick started
         self.grip_z = None
-        self.yaw = None         # hand yaw while placing
-        self.rise = 0.0         # how far the cube rose with the hand
+        self.rise = 0.0         # how far the cube rose with the hand, by the truth, for the record
+
+    def look(self):
+        """With the camera: clear the view, take fresh poses, set MoveIt's scene and the goal."""
+        facts = {}
+        needed = [self.name] + ([self.job.onto] if self.job.onto else [])
+        if self.task.camera:
+            start = time.monotonic()
+            facts = self.arm.move_ready()               # the arm out of the camera's view
+            hidden = self.seen.wait_since(needed, start)
+            if hidden:
+                raise RuntimeError(f'the camera does not see {", ".join(hidden)}')
+            facts['seen_off_mm'] = {n: round(self.seen.pose(n).distance_xy(
+                self.truth.pose(n).x, self.truth.pose(n).y) * 1000, 1) for n in needed}
+        self.task.sync_scene()
+        if self.job.onto:
+            base = self.seen.pose(self.job.onto)
+            self.x, self.y, self.bottom_z = base.x, base.y, base.z + CUBE_SIZE / 2
+        else:
+            (self.x, self.y), self.bottom_z = self.job.to, TABLE_TOP
+        # The hand's height when letting go.
+        self.place_z = self.bottom_z + RELEASE + TIP_CLEARANCE + FINGERTIP
+        return facts
 
     def open_fingers(self):
         return self.arm.open_fingers()
 
     def approach(self):
-        self.cube = self.truth.pose(self.name)
+        self.cube = self.seen.pose(self.name)
         self.cube.yaw = square_yaw(self.cube.yaw)
         self.grip_z = self.cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE + FINGERTIP
         return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH,
@@ -179,35 +206,39 @@ class Moves:
         return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH, self.cube.yaw,
                                   linear=True)
 
-    def rose_with_hand(self):
+    def holding(self):
+        held, finger_mm = self.task.holding()
         self.rise = self.truth.pose(self.name).z - self.cube.z
-        facts = {'rise_mm': round(self.rise * 1000)}
-        if self.rise < LIFTED_Z:
-            facts['why'] = 'the cube did not rise with the hand: it slipped or was never gripped'
-        return self.rise >= LIFTED_Z, facts
+        facts = {'finger_mm': finger_mm, 'rise_mm': round(self.rise * 1000)}
+        if not held:
+            facts['why'] = 'the fingers hold no cube: it slipped or was never gripped'
+        return held, facts
 
     def carry(self):
-        self.yaw = square_yaw(self.truth.pose(self.name).yaw)
-        return self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.yaw,
+        return self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.cube.yaw,
                                   then_down_to=self.place_z)
 
     def lower(self):
-        return self.arm.move_hand(self.x, self.y, self.place_z, self.yaw, linear=True)
+        return self.arm.move_hand(self.x, self.y, self.place_z, self.cube.yaw, linear=True)
 
     def release(self):
         return self.let_go()
 
     def withdraw(self):
-        facts = self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.yaw, linear=True)
+        facts = self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.cube.yaw,
+                                   linear=True)
         time.sleep(SETTLE_S)
-        self.arm.add_cube(self.name, self.truth.pose(self.name), CUBE_SIZE)
+        # Where it was put down; the camera may not see it under the hand. The next look updates.
+        self.arm.add_cube(self.name, Pose(self.x, self.y, self.bottom_z + CUBE_SIZE / 2,
+                                          self.cube.yaw), CUBE_SIZE)
         return facts
 
     def not_held(self):
-        return not self.task.is_held(self.name), {}
+        held, finger_mm = self.task.holding()
+        return not held, {'finger_mm': finger_mm}
 
     def put_down(self):
-        return self.task.lower_held_cube(self.name)
+        return self.task.lower_held_cube(self.cube.yaw if self.cube else 0.0)
 
     def let_go(self):
         facts = self.arm.open_fingers()
@@ -288,12 +319,15 @@ def main():
     parser.add_argument('--onto', default=NONE, help='put the cube on this one instead')
     parser.add_argument('--until', default=NONE, help='halt after this step, e.g. lift')
     parser.add_argument('--out', default='results')
+    parser.add_argument('--source', default='camera', choices=['camera', 'truth'],
+                        help="where the cubes are taken from: the camera's /cube_poses or Isaac")
     args, _ = parser.parse_known_args()
     rclpy.init()
     io = Node('pick_place_io')
     truth = Truth(io)
+    seen = Truth(io, 'cube_poses') if args.source == 'camera' else None
     until = args.until if args.until != NONE else ''
-    task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), truth, until)
+    task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), truth, until, seen)
     jobs = load_tasks(args)
     # A fixed 2 s wait at times ended before the first truth message came (KeyError: 'red_cube').
     needed = {HAND_FRAME} | {job.cube for job in jobs} | {job.onto for job in jobs if job.onto}
