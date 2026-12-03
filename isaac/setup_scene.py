@@ -7,7 +7,7 @@ which creates /Franka on a low table and /ActionGraph. Safe to run again; it put
     python isaacsim_send.py --file isaac/setup_scene.py
     python isaacsim_send.py --file isaac/setup_scene.py --arg fit_table=no   (leave the table as loaded)
 
-It does eight things:
+It does nine things:
   1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's joint
      drives do not, and the shoulder and elbow sagged 1-5 mrad, leaving the hand 1-4 mm from the goal.
      Gravity stays on for everything else in the scene.
@@ -25,6 +25,9 @@ It does eight things:
   6. The arm back at "ready" with the fingers open (see put_arm_at_ready). Start MoveIt after this.
   7. The table's true shape for collisions (see fit_table_collider).
   8. Link inertias PhysX works out from each link's mass and shape (see fit_link_inertia).
+  9. A camera above the table looking straight down, its colour and depth images on /camera/rgb and
+     /camera/depth with /camera/camera_info. Its pose goes on /isaac_truth_tf as overhead_camera,
+     as a calibrated camera's would be known; the cubes' poses are for judging only.
 """
 import builtins
 
@@ -56,6 +59,10 @@ DROP_HEIGHT = 0.005  # m above the table, so a cube settles onto it instead of s
 LEFT, RIGHT = 'panda_finger_joint1', 'panda_finger_joint2'
 READY = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]   # the SRDF's "ready" posture, rad
 FINGERS_OPEN = 0.04  # m per finger
+CAMERA = '/World/overhead_camera'
+CAMERA_AT = (0.50, 0.05, 1.0)   # m in panda_link0: above the cubes' area, 1 m over the table
+CAMERA_IMAGE = (640, 480)       # about 1.6 mm a pixel on the table; a cube is some 30 pixels wide
+CAMERA_FOCAL_MM = 18.0          # with the default 20.955 mm aperture, 60 degrees across
 
 
 def compensate_gravity(stage):
@@ -190,6 +197,46 @@ def place_cubes(stage):
     return list(CUBE_LAYOUT)
 
 
+def add_camera(stage):
+    """A camera at CAMERA_AT looking straight down; image right is +x, image up +y of panda_link0."""
+    to_world = base_to_world(stage)
+    camera = UsdGeom.Camera.Define(stage, CAMERA)
+    width, height = CAMERA_IMAGE
+    camera.GetFocalLengthAttr().Set(CAMERA_FOCAL_MM)
+    # USD's default near clip is 1 stage unit, here 1 m: nothing closer than the table was drawn,
+    # and the cubes showed only as their shadows.
+    camera.GetClippingRangeAttr().Set(Gf.Vec2f(0.01, 100.0))
+    camera.GetVerticalApertureAttr().Set(camera.GetHorizontalApertureAttr().Get() * height / width)
+    place = UsdGeom.Xformable(camera)
+    place.ClearXformOpOrder()
+    place.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(*CAMERA_AT)))
+    place.AddOrientOp().Set(Gf.Quatf(to_world.ExtractRotationQuat()))   # a USD camera looks down -z
+
+
+def publish_camera():
+    """Render the camera and publish colour, depth (m, along the view axis) and its intrinsics."""
+    frame = CAMERA.rsplit('/', 1)[-1]
+    helpers = [('CameraRGB', 'rgb', 'camera/rgb'), ('CameraDepth', 'depth', 'camera/depth')]
+    nodes = [('CameraRender', 'isaacsim.core.nodes.IsaacCreateRenderProduct'),
+             ('CameraInfo', 'isaacsim.ros2.bridge.ROS2CameraInfoHelper')]
+    nodes += [(name, 'isaacsim.ros2.bridge.ROS2CameraHelper') for name, _, _ in helpers]
+    connections = [('OnPlaybackTick.outputs:tick', 'CameraRender.inputs:execIn')]
+    values = [('CameraRender.inputs:cameraPrim', [usdrt.Sdf.Path(CAMERA)]),
+              ('CameraRender.inputs:width', CAMERA_IMAGE[0]),
+              ('CameraRender.inputs:height', CAMERA_IMAGE[1]),
+              ('CameraInfo.inputs:topicName', 'camera/camera_info'),
+              ('CameraInfo.inputs:frameId', frame)]
+    for name in ['CameraInfo'] + [name for name, _, _ in helpers]:
+        connections += [('CameraRender.outputs:execOut', f'{name}.inputs:execIn'),
+                        ('CameraRender.outputs:renderProductPath',
+                         f'{name}.inputs:renderProductPath'),
+                        ('Context.outputs:context', f'{name}.inputs:context')]
+    for name, kind, topic in helpers:
+        values += [(f'{name}.inputs:type', kind), (f'{name}.inputs:topicName', topic),
+                   (f'{name}.inputs:frameId', frame)]
+    rebuild_nodes(nodes, connections, values)
+
+
 def rebuild_nodes(nodes, connections, values):
     """(Re)create graph nodes in /ActionGraph: nodes is [(name, type)]; paths are relative to it."""
     existing = [name for name, _ in nodes if og.get_node_by_path(f'{GRAPH}/{name}') is not None]
@@ -234,13 +281,16 @@ timeline = omni.timeline.get_timeline_interface()
 timeline.stop()
 count = compensate_gravity(stage)
 fit_link_inertia(stage)
-if str(globals().get('fit_table', 'yes')) != 'no':
+if 'fit_table' not in dir() or str(fit_table) != 'no':      # noqa: F821  (an --arg)
     fit_table_collider(stage)
 if stage.GetPrimAtPath(f'{ROBOT}/panda_hand/{RIGHT}').HasAPI(PhysxSchema.PhysxMimicJointAPI, 'rotX'):
     drive_fingers_one_by_one(stage)
 mirror_finger_targets()
 cubes = place_cubes(stage)
-publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for name in cubes])
+add_camera(stage)
+publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for name in cubes]
+              + [CAMERA])
+publish_camera()
 listen_for_gripper()
 timeline.play()
 await omni.kit.app.get_app().next_update_async()     # the physics views exist once it plays
