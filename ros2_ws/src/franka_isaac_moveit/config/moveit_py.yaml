@@ -7,7 +7,11 @@ planning_scene_monitor_options:
   attached_collision_object_topic: /pick_place/attached_collision_object
   publish_planning_scene_topic: /pick_place/publish_planning_scene
   monitored_planning_scene_topic: /pick_place/monitored_planning_scene
-  wait_for_initial_state_timeout: 10.0
+  # No wait here. It started on sim time before the first /clock came (time 0); /clock then
+  # jumped the clock thousands of seconds ahead and the wait gave up after 10 ms ("Didn't receive
+  # robot state ... within 10 seconds"), failing 6 of 16 starts. pick_place waits for Isaac's true
+  # poses before its first move, by which time joint states have long arrived.
+  wait_for_initial_state_timeout: 0.0
 
 planning_pipelines:
   pipeline_names: [ompl, pilz_industrial_motion_planner]

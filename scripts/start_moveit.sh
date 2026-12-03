@@ -47,12 +47,21 @@ start_moveit() {
     grep -c "Configured and activated" "$LOG"
 }
 
+# A task started before move_group was ready died with "Unable to configure planning scene monitor".
+wait_for_move_group() {
+    for _ in $(seq 1 30); do
+        grep -q "You can start planning now" "$LOG" 2>/dev/null && return 0
+        sleep 2
+    done
+    echo "move_group did not report ready; see $LOG"; return 1
+}
+
 wait_for_clock || exit 1
 for attempt in 1 2; do
     stop_moveit
     active=$(start_moveit)
     echo "attempt $attempt: $active of $CONTROLLERS controllers active"
-    [ "$active" -eq $CONTROLLERS ] && exit 0
+    [ "$active" -eq $CONTROLLERS ] && { wait_for_move_group; exit $?; }
 done
 echo "MoveIt did not bring its controllers up; see $LOG"
 exit 1
