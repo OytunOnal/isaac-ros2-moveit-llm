@@ -21,8 +21,10 @@ import time
 
 from franka_isaac_moveit.arm import Arm, TABLE_TOP
 from franka_isaac_moveit.steps import Step, Steps, Stop
+from franka_isaac_moveit.task_tree import picture, task_tree
 from franka_isaac_moveit.truth import Pose, Truth
 from moveit.planning import MoveItPy
+from py_trees.common import Status
 import rclpy
 from rclpy.node import Node
 import yaml
@@ -68,6 +70,7 @@ class Result:
     error: str = ''
     failed_at: str = ''     # the step that failed, if one did
     steps: list = None      # every step: outcome, time, why, and where the hand and cube were
+    tree: str = ''          # the behaviour tree, every node marked with how it ended
 
 
 class PickPlace:
@@ -84,49 +87,6 @@ class PickPlace:
         for frame in self.truth.frames():
             if frame.endswith('_cube'):
                 self.arm.add_cube(frame, self.truth.pose(frame), CUBE_SIZE)
-
-    def pick(self, name):
-        """Grip `name` from above and lift it; return how far it rose with the hand."""
-        cube = self.truth.pose(name)
-        cube.yaw = square_yaw(cube.yaw)
-        grip_z = cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE + FINGERTIP
-        step, arm = self.steps.run, self.arm
-        step('open', arm.open_fingers)
-        step('approach', lambda: arm.move_hand(cube.x, cube.y, grip_z + APPROACH, cube.yaw,
-                                               then_down_to=grip_z))
-        arm.remove_object(name)                 # the fingers are about to surround it
-        step('descend', lambda: arm.move_hand(cube.x, cube.y, grip_z, cube.yaw, linear=True))
-        step('grip', lambda: arm.close_fingers(CUBE_SIZE))
-        arm.attach(name, cube, CUBE_SIZE)
-        step('lift', lambda: arm.move_hand(cube.x, cube.y, grip_z + APPROACH, cube.yaw,
-                                           linear=True))
-        return self.truth.pose(name).z - cube.z
-
-    def place(self, name, x, y, bottom_z):
-        """Lower the held cube onto (x, y) so its bottom is at `bottom_z`, and let go."""
-        grip_z = bottom_z + RELEASE + TIP_CLEARANCE + FINGERTIP
-        yaw = square_yaw(self.truth.pose(name).yaw)
-        step, arm = self.steps.run, self.arm
-        step('carry', lambda: arm.move_hand(x, y, grip_z + APPROACH, yaw, then_down_to=grip_z))
-        step('lower', lambda: arm.move_hand(x, y, grip_z, yaw, linear=True))
-        step('release', arm.open_fingers)
-        arm.detach(name)
-        arm.remove_object(name)                 # still between the fingers until the hand is away
-        step('withdraw', lambda: arm.move_hand(x, y, grip_z + APPROACH, yaw, linear=True))
-        time.sleep(SETTLE_S)
-        arm.add_cube(name, self.truth.pose(name), CUBE_SIZE)
-
-    def recover(self, name):
-        """After a failure, put down the cube if it is held, and lift the arm clear."""
-        try:
-            if self.is_held(name):
-                self.steps.run('put down', lambda: self.lower_held_cube(name))
-            self.steps.run('let go', self.arm.open_fingers)
-            self.arm.detach(name)
-            self.arm.remove_object(name)
-            self.steps.run('to ready', self.arm.move_ready)
-        except RuntimeError:
-            pass                                # already recorded as a failed step
 
     def is_held(self, name):
         """Tell whether the cube sits between the fingers, where a gripped cube would be."""
@@ -147,29 +107,116 @@ class PickPlace:
                 'hand_mm': [round(v * 1000) for v in (hand.x, hand.y, hand.z)]}
 
     def run(self, task: Task):
+        """Run one task through its behaviour tree (task_tree.py), then judge it in Isaac."""
         start = time.monotonic()
         self.steps = Steps(task.label, lambda: self.snapshot(task.cube), self.until)
         base = self.truth.pose(task.onto) if task.onto else None
         target = (base.x, base.y) if base else tuple(task.to)
         bottom_z = base.z + CUBE_SIZE / 2 if base else TABLE_TOP
-        rise = 0.0
+        moves = Moves(self, task.cube, target, bottom_z)
+        tree = task_tree(moves, self.steps)
+        failure = ''
         try:
             self.sync_scene()
-            rise = self.pick(task.cube)
-            self.place(task.cube, *target, bottom_z)
+            tree.tick_once()
         except Stop as stop:                    # asked to halt here: leave the robot as it is
             failure = f'stopped after {stop}'
-        except RuntimeError as error:           # no path, or a controller refused: judge it as is
+        except RuntimeError as error:           # MoveIt's scene could not be set up
             failure = str(error)
-            self.recover(task.cube)
-        else:
-            failure = ''
+        if not failure and tree.children[0].status != Status.SUCCESS:
+            failure = self.steps.why() or 'pick and place failed'
+        drawing = picture(tree)
+        print(drawing, flush=True)
         base_after = self.truth.pose(task.onto) if task.onto else None
-        result = judge(task, target, bottom_z, rise, self.truth.pose(task.cube),
+        result = judge(task, target, bottom_z, moves.rise, self.truth.pose(task.cube),
                        moved(base, base_after), time.monotonic() - start, failure)
         result.failed_at = self.steps.failed_at()
         result.steps = self.steps.as_list()
+        result.tree = drawing
         return result
+
+
+class Moves:
+    """
+    The steps and checks of one task, for its behaviour tree: one method per tree node.
+
+    A step returns its facts or raises RuntimeError (no path, or a controller refused); a check
+    returns (answer, facts). Heights and the hand's yaw are worked out when their step starts, from
+    where Isaac has the cube then.
+    """
+
+    def __init__(self, task: PickPlace, name, target, bottom_z):
+        self.task, self.arm, self.truth = task, task.arm, task.truth
+        self.name = name
+        self.x, self.y = target
+        self.place_z = bottom_z + RELEASE + TIP_CLEARANCE + FINGERTIP   # hand height to let go
+        self.cube = None        # where the cube was when the pick started
+        self.grip_z = None
+        self.yaw = None         # hand yaw while placing
+        self.rise = 0.0         # how far the cube rose with the hand
+
+    def open_fingers(self):
+        return self.arm.open_fingers()
+
+    def approach(self):
+        self.cube = self.truth.pose(self.name)
+        self.cube.yaw = square_yaw(self.cube.yaw)
+        self.grip_z = self.cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE + FINGERTIP
+        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH,
+                                  self.cube.yaw, then_down_to=self.grip_z)
+
+    def descend(self):
+        self.arm.remove_object(self.name)       # the fingers are about to surround it
+        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z, self.cube.yaw,
+                                  linear=True)
+
+    def grip(self):
+        facts = self.arm.close_fingers(CUBE_SIZE)
+        self.arm.attach(self.name, self.cube, CUBE_SIZE)
+        return facts
+
+    def lift(self):
+        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH, self.cube.yaw,
+                                  linear=True)
+
+    def rose_with_hand(self):
+        self.rise = self.truth.pose(self.name).z - self.cube.z
+        facts = {'rise_mm': round(self.rise * 1000)}
+        if self.rise < LIFTED_Z:
+            facts['why'] = 'the cube did not rise with the hand: it slipped or was never gripped'
+        return self.rise >= LIFTED_Z, facts
+
+    def carry(self):
+        self.yaw = square_yaw(self.truth.pose(self.name).yaw)
+        return self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.yaw,
+                                  then_down_to=self.place_z)
+
+    def lower(self):
+        return self.arm.move_hand(self.x, self.y, self.place_z, self.yaw, linear=True)
+
+    def release(self):
+        return self.let_go()
+
+    def withdraw(self):
+        facts = self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.yaw, linear=True)
+        time.sleep(SETTLE_S)
+        self.arm.add_cube(self.name, self.truth.pose(self.name), CUBE_SIZE)
+        return facts
+
+    def not_held(self):
+        return not self.task.is_held(self.name), {}
+
+    def put_down(self):
+        return self.task.lower_held_cube(self.name)
+
+    def let_go(self):
+        facts = self.arm.open_fingers()
+        self.arm.detach(self.name)
+        self.arm.remove_object(self.name)       # still between the fingers until the hand is away
+        return facts
+
+    def to_ready(self):
+        return self.arm.move_ready()
 
 
 def square_yaw(yaw):
@@ -228,7 +275,8 @@ def summary(results, source):
     if failed:
         lines += ['', '## Steps of the tasks that failed', '']
         for r in failed:
-            lines += ['```'] + [Step(**step).line(r.label) for step in r.steps] + ['```', '']
+            lines += ['```'] + [Step(**step).line(r.label) for step in r.steps] + ['']
+            lines += r.tree.splitlines() + ['```', '']
     return '\n'.join(lines) + '\n'
 
 

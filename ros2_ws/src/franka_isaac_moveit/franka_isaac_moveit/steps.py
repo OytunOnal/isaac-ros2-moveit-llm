@@ -15,13 +15,13 @@ class Stop(Exception):
 @dataclass
 class Step:
     name: str
-    outcome: str                # ok or failed
+    outcome: str                # ok or failed; a check's: yes, no, or failed
     seconds: float
     details: dict = field(default_factory=dict)
 
     def line(self, label):
         facts = ', '.join(f'{key} {value}' for key, value in self.details.items())
-        return f'[{label}] {self.name:9s} {self.outcome:8s} {self.seconds:6.1f} s  {facts}'
+        return f'[{label}] {self.name:15s} {self.outcome:6s} {self.seconds:6.1f} s  {facts}'
 
 
 class Steps:
@@ -46,6 +46,10 @@ class Steps:
             self.record(name, 'failed', start, {'why': str(error)})
             raise
         self.record(name, 'ok', start, details)
+        self.halt_if_asked(name)
+
+    def halt_if_asked(self, name):
+        """Raise Stop if `name` is the step to halt after."""
         if name == self.until:
             raise Stop(name)
 
@@ -58,6 +62,11 @@ class Steps:
     def failed_at(self):
         failed = [s.name for s in self.done if s.outcome == 'failed']
         return failed[0] if failed else ''
+
+    def why(self):
+        """Return the reason the first failed step gave, if one failed."""
+        failed = [s for s in self.done if s.outcome == 'failed']
+        return failed[0].details.get('why', '') if failed else ''
 
     def as_list(self):
         return [asdict(s) for s in self.done]

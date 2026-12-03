@@ -64,8 +64,28 @@ stack never moved (0.0 mm). 62 to 83 s per task, since Isaac runs at roughly 0.3
 laptop. An earlier 12 / 12 (`-20261202-201037.*`) had the cubes floating 17 mm above the table, see
 below; `-20261202-234904.*` is the 6 / 12 that followed the fix, before the inertia problem was found.
 
-Every task records each step as it ends (planner, path, joint-limit margin, how far the hand is from
-its goal, where Isaac has the hand and the cube), so a failure says where and why. Single steps can be
+Each task runs as a behaviour tree (py_trees, `task_tree.py`): a sequence of steps with a check that
+the cube rose with the hand, and a recovery branch that puts a held cube down before letting go. When
+a task ends, the tree is printed with every node's outcome, here for a target out of reach:
+
+```
+{o} task [✓]
+    {-} pick and place [✕]
+        --> open [✓]  ...  --> lift [✓]
+        --> rose with hand? [✓]
+        --> carry [✕]
+        --> lower [-]  ...  --> withdraw [-]
+    {-} recover [✓]
+        {o} put down if held [✓]
+            --> not held? [✕]
+            --> put down [✓]
+        --> let go [✓]
+        --> to ready [✓]
+```
+
+Every task also records each step as it ends (planner, path, joint-limit margin, how far the hand is
+from its goal, where Isaac has the hand and the cube), so a failure says where and why. The tree's
+order and recovery are tested without Isaac (`test/test_task_tree.py`). Single steps can be
 run with `cube:=red_cube x:=0.35 y:=-0.05` or `onto:=blue_cube`, and `until:=lift` halts after a step
 to look at the robot in that state. Getting to 12 / 12 took these fixes, each found that way:
 
@@ -107,7 +127,7 @@ In WSL, with ROS 2 Lyrical:
 
 ```bash
 sudo apt install ros-lyrical-moveit ros-lyrical-moveit-resources-panda-moveit-config \
-  ros-lyrical-moveit-py ros-lyrical-rmw-zenoh-cpp ros-lyrical-joint-trajectory-controller
+  ros-lyrical-moveit-py ros-lyrical-rmw-zenoh-cpp ros-lyrical-joint-trajectory-controller \n  ros-lyrical-py-trees
 mkdir -p ~/isaac_ws/src && cd ~/isaac_ws/src
 git clone https://github.com/PickNikRobotics/topic_based_ros2_control.git   # no Lyrical package yet
 ln -s /mnt/c/<this repo>/ros2_ws/src/franka_isaac_moveit franka_isaac_moveit
