@@ -108,7 +108,12 @@ def drive_fingers_one_by_one(stage):
 
 
 def mirror_finger_targets():
-    """Every physics step, give the right finger the left finger's position target."""
+    """
+    Before every physics step, give the right finger the left finger's position target.
+
+    Copied after the step, the right finger got a new target one step late: on release it still
+    squeezed for that step while the left finger opened, and pushed the cube 0.9 mm sideways.
+    """
     from isaacsim.core.experimental.prims import Articulation
     state = {}
 
@@ -122,7 +127,8 @@ def mirror_finger_targets():
         state['arm'].set_dof_position_targets(targets)
 
     # Kept on builtins so a rerun replaces the old subscription instead of adding a second one.
-    builtins.franka_finger_mirror = get_physx_interface().subscribe_physics_step_events(on_step)
+    builtins.franka_finger_mirror = get_physx_interface().subscribe_physics_on_step_events(
+        on_step, pre_step=True, order=0)
 
 
 def put_arm_at_ready():
