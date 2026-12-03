@@ -127,7 +127,8 @@ In WSL, with ROS 2 Lyrical:
 
 ```bash
 sudo apt install ros-lyrical-moveit ros-lyrical-moveit-resources-panda-moveit-config \
-  ros-lyrical-moveit-py ros-lyrical-rmw-zenoh-cpp ros-lyrical-joint-trajectory-controller \n  ros-lyrical-py-trees
+  ros-lyrical-moveit-py ros-lyrical-rmw-zenoh-cpp ros-lyrical-joint-trajectory-controller \
+  ros-lyrical-py-trees
 mkdir -p ~/isaac_ws/src && cd ~/isaac_ws/src
 git clone https://github.com/PickNikRobotics/topic_based_ros2_control.git   # no Lyrical package yet
 ln -s /mnt/c/<this repo>/ros2_ws/src/franka_isaac_moveit franka_isaac_moveit
