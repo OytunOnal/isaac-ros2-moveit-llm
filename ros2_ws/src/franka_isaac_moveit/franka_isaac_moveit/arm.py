@@ -233,9 +233,13 @@ class Arm:
         time it found the same posture, or at times none; from fully random seeds, only postures
         too far from READY to use.
         """
+        # The fingers as they are now. A fresh RobotState has them closed, and a line in checked
+        # so missed what the open fingers hit: a tilted cube was knocked flat on a clear line.
+        fingers = self.finger_position()
         found = []
         for attempt in range(IK_ATTEMPTS):
             state = RobotState(self.moveit.get_robot_model())
+            state.joint_positions = {FINGER_JOINT: fingers}
             spread = 0.0 if attempt == 0 else SEED_SPREAD_RAD
             state.set_joint_group_positions(
                 ARM_GROUP, [q + random.uniform(-spread, spread) for q in seed])

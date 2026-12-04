@@ -481,6 +481,12 @@ class Moves:
         return facts
 
     def to_ready(self):
+        if self.tilted:     # out of the heap the way it came in: from inside, OMPL found no path
+            frame, _, start, a = self.tilted
+            try:
+                self.arm.move_pose(hand_at(start, frame), linear=True, line=a)
+            except RuntimeError:
+                pass
         return self.arm.move_ready()
 
 
