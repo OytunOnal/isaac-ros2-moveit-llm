@@ -52,3 +52,15 @@ def test_a_turned_neighbour_reaches_further_than_a_square_one():
     # the fingers' 68.5 and the 5 mm margin; one turned 45 degrees reaches 35.4 and is in the way.
     assert free_yaws(0.5, 0.0, 0.0, TIPS, [Cube(0.5, 0.102)]) == [0.0, math.pi / 2]
     assert free_yaws(0.5, 0.0, 0.0, TIPS, [Cube(0.5, 0.102, yaw=math.pi / 4)]) == [math.pi / 2]
+
+
+def test_a_free_spot_is_the_nearest_clear_one_and_keeps_off_what_it_is_told():
+    from franka_isaac_moveit.grasp import APART, free_spot
+    tower = (0.45, 0.0)
+    cubes = [Cube(*tower), Cube(0.45, 0.12), Cube(0.57, 0.0, yaw=math.pi / 4)]
+    x, y = free_spot(tower, cubes, keep_off=[tower])
+    assert math.dist((x, y), tower) >= 0.12
+    assert all(math.dist((x, y), (c.x, c.y)) >= APART for c in cubes)
+    assert free_yaws(x, y, 0.0, TIPS, cubes)
+    assert free_spot(tower, [Cube(x0 / 100, y0 / 100) for x0 in range(30, 72, 6)
+                             for y0 in range(-27, 28, 6)]) is None     # no room left

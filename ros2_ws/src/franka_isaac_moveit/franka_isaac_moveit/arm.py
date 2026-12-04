@@ -84,6 +84,10 @@ LINE_JUMP_RAD = 0.1
 LINE_SPEED = 1.0
 
 
+class NoPlan(RuntimeError):
+    """No posture or path was found: the arm has not moved, so another goal may be tried."""
+
+
 class Arm:
 
     def __init__(self, node: Node, moveit: MoveItPy):
@@ -116,7 +120,7 @@ class Arm:
             plan, planner = self.plan_to(self.posture_for(goal)), ''
         if not plan:
             kind = 'vertical path' if linear else 'path'
-            raise RuntimeError(f'no {kind} to ({x:.3f}, {y:.3f}, {z:.3f})')
+            raise NoPlan(f'no {kind} to ({x:.3f}, {y:.3f}, {z:.3f})')
         facts = {'planner': planner, 'path_off_mm': stray(plan.trajectory, x, y)} if linear else {}
         facts['planned_s'] = round(plan.trajectory.duration, 1)
         facts['swing_rad'] = round(self.swing(end_joints(plan.trajectory)), 2)
@@ -124,8 +128,8 @@ class Arm:
             facts['postures_tried'] = tried
         facts['yaw_deg'] = round(math.degrees(yaw), 1)
         if linear and facts['path_off_mm'] > MAX_STRAY_MM:
-            raise RuntimeError(f'planned {planner} path strays {facts["path_off_mm"]} mm from the '
-                               f'vertical line, more than {MAX_STRAY_MM}')
+            raise NoPlan(f'planned {planner} path strays {facts["path_off_mm"]} mm from the '
+                         f'vertical line, more than {MAX_STRAY_MM}')
         goal_joints = end_joints(plan.trajectory)
         facts['limit_margin_rad'] = round(self.limit_margin(goal_joints), 2)
         return self.execute(plan.trajectory, goal_joints, goal.pose, facts)
@@ -183,8 +187,8 @@ class Arm:
         postures = self.postures_for(goal, seed)
         if not postures:
             p = goal.pose.position
-            raise RuntimeError(f'no arm posture clear of the joint limits reaches '
-                               f'({p.x:.3f}, {p.y:.3f}, {p.z:.3f})')
+            raise NoPlan(f'no arm posture clear of the joint limits reaches '
+                         f'({p.x:.3f}, {p.y:.3f}, {p.z:.3f})')
         return postures[0]
 
     def postures_for(self, goal, seed):
@@ -227,8 +231,8 @@ class Arm:
             if self.straight_line(posture, below) is not None:
                 return posture, tried
         p = goal.pose.position
-        raise RuntimeError(f'none of {len(postures)} arm postures at ({p.x:.3f}, {p.y:.3f}, '
-                           f'{p.z:.3f}) has a straight line down')
+        raise NoPlan(f'none of {len(postures)} arm postures at ({p.x:.3f}, {p.y:.3f}, '
+                     f'{p.z:.3f}) has a straight line down')
 
     def limit_margin(self, joints):
         """Return how close (rad) the nearest of these joint angles is to its limit."""

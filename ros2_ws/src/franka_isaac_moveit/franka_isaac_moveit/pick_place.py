@@ -19,10 +19,10 @@ import os
 import pathlib
 import time
 
-from franka_isaac_moveit.arm import Arm, TABLE_TOP
-from franka_isaac_moveit.grasp import fold, free_yaws
+from franka_isaac_moveit.arm import Arm, NoPlan, TABLE_TOP
+from franka_isaac_moveit.grasp import fold, free_spot, free_yaws
 from franka_isaac_moveit.steps import Step, Steps, Stop
-from franka_isaac_moveit.task_tree import picture, task_tree
+from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
 from franka_isaac_moveit.truth import Pose, Truth
 from geometry_msgs.msg import TransformStamped
 from moveit.planning import MoveItPy
@@ -146,8 +146,12 @@ class PickPlace:
 
     def cube_poses(self, leave_out=()):
         """Where the robot believes every cube is, but those in `leave_out`."""
-        return [pose for name, pose in self.seen.poses().items()
-                if name not in leave_out and name != CAMERA_FRAME and not name.startswith('panda')]
+        return [pose for name, pose in self.cubes().items() if name not in leave_out]
+
+    def cubes(self):
+        """Every cube the robot believes in, by name."""
+        return {name: pose for name, pose in self.seen.poses().items()
+                if name != CAMERA_FRAME and not name.startswith('panda')}
 
     def truth_name(self, name):
         """
@@ -172,7 +176,7 @@ class PickPlace:
         tree = task_tree(moves, self.steps)
         failure = ''
         try:
-            tree.tick_once()
+            run_tree(tree)
         except Stop as stop:                    # asked to halt here: leave the robot as it is
             failure = f'stopped after {stop}'
         if not failure and tree.children[0].status != Status.SUCCESS:
@@ -221,26 +225,55 @@ class Moves:
         self.bases_before = []      # where the cubes to stack on truly were at the start
         self.pick_yaw = self.place_yaw = None   # the hand's, chosen to miss the cubes nearby
         self.held_yaw = 0.0         # the cube's yaw in the hand
+        self.moved = None           # the cube last lifted off the one to pick
+        self.looked = 0.0           # when the last look began, monotonic
+        self.stopped = False        # a lift-off failed: uncovering gives up
 
     def look(self):
         """With the camera: clear the view, take fresh poses, set MoveIt's scene and the goal."""
+        return self._look([self.name] + self.bases)
+
+    def look_again(self):
+        """
+        Look after lifting a cube off the one to pick, and follow that one if it got a new name.
+
+        An unknown cube that shows gets a name of its colour (cube_tracker), so the one to pick,
+        say unknown_1, may now be red_2: it is the cube seen where it was.
+        """
+        was, before = self.name, self.seen.pose(self.name)
+        facts = self._look([self.moved])
+        if self.task.camera and was not in self.seen.frames():
+            here = [f for f in self.seen.fresh_since(self.looked)
+                    if self.seen.pose(f).distance_xy(before.x, before.y) < CUBE_SIZE / 2
+                    and abs(self.seen.pose(f).z - before.z) < CUBE_SIZE / 2]
+            if len(here) != 1:
+                raise RuntimeError(f'{was} is no longer seen where it was, nor one cube there')
+            self.name = here[0]
+            self.truth_cube = self.task.truth_name(self.name)
+            facts['now_called'] = self.name
+        return facts
+
+    def _look(self, needed):
         facts = {}
-        needed = [self.name] + self.bases
         if self.task.camera:
             start = time.monotonic()
             facts = self.arm.move_ready()               # the arm out of the camera's view
-            cleared = time.monotonic()
+            cleared = self.looked = time.monotonic()
             self.task.look_request.publish(Empty())
             hidden = self.seen.wait_since(needed, cleared)
             facts.update(clearing_s=round(cleared - start, 1),
                          seeing_s=round(time.monotonic() - cleared, 1))
             if hidden:
                 raise RuntimeError(f'the camera does not see {", ".join(hidden)}')
-            self.truth_cube = self.task.truth_name(self.name)
+            self.seen.refresh()                 # the remembered cubes come just after
+            self.seen.forget_unheard_since(cleared)     # placeholders for cubes that showed
+            needed = [n for n in needed if n in self.seen.frames()]
+            if self.name in self.seen.frames():         # else look_again finds its new name
+                self.truth_cube = self.task.truth_name(self.name)
             self.truth_bases = [self.task.truth_name(b) for b in self.bases]
             facts['seen_off_mm'] = {n: round(self.seen.pose(n).distance_xy(
-                self.truth.pose(t).x, self.truth.pose(t).y) * 1000, 1)
-                for n, t in zip(needed, [self.truth_cube] + self.truth_bases)}
+                self.truth.pose(self.task.truth_name(n)).x,
+                self.truth.pose(self.task.truth_name(n)).y) * 1000, 1) for n in needed}
         self.bases_before = [self.truth.pose(t) for t in self.truth_bases]
         facts['scene_cubes'] = self.task.sync_scene()
         if self.bases:                          # centred on them, on the highest
@@ -254,6 +287,45 @@ class Moves:
         self.place_z = self.bottom_z + RELEASE + TIP_CLEARANCE + FINGERTIP
         return facts
 
+    def on_it(self):
+        """Return the cubes the robot believes lie on the one to pick, the top one last."""
+        cube = self.seen.pose(self.name)
+        above = {n: p for n, p in self.task.cubes().items()
+                 if n != self.name and p.distance_xy(cube.x, cube.y) < CUBE_SIZE * 0.6
+                 and p.z > cube.z + CUBE_SIZE / 2}
+        return sorted(above, key=lambda n: above[n].z), above
+
+    def clear(self):
+        names, _ = self.on_it()
+        return not names, {'on_it': names} if names else {}
+
+    def move_top_away(self):
+        """Lift the top cube off the one to pick and set it on a free spot: a task of its own."""
+        names, above = self.on_it()
+        top = names[-1]
+        cube = self.seen.pose(self.name)
+        goals = [tuple(self.job.to)] if self.job.to else []
+        goals += [(self.seen.pose(b).x, self.seen.pose(b).y) for b in self.bases]
+        spot = free_spot((cube.x, cube.y), self.task.cube_poses(leave_out=[top]),
+                         keep_off=[(cube.x, cube.y)] + goals)
+        if spot is None:
+            self.stopped = True
+            raise RuntimeError(f'no free spot on the table to set {top} down')
+        job = Task(f'{self.job.label}>{top}', top, to=[round(v, 3) for v in spot])
+        steps = Steps(job.label, lambda: self.task.snapshot(moves.truth_cube))
+        moves = Moves(self.task, job)
+        tree = task_tree(moves, steps)
+        run_tree(tree)
+        self.task.steps.done.extend(steps.done)
+        if tree.children[0].status != Status.SUCCESS:
+            self.stopped = True
+            raise RuntimeError(f'could not lift {top} off: {steps.why()}')
+        self.moved = top
+        return {'moved': top, 'to': job.to}
+
+    def gave_up(self):
+        return self.stopped
+
     def open_fingers(self):
         return self.arm.open_fingers()
 
@@ -266,11 +338,28 @@ class Moves:
         if not yaws:
             raise RuntimeError(f'{self.name} has cubes beside it on both axes: the fingers would '
                                'hit one whichever way they grip it')
-        self.pick_yaw = yaws[0]
+        self.pick_yaw, facts = self.first_that_plans(yaws, self.cube.x, self.cube.y, self.grip_z)
         self.held_yaw = fold(self.cube.yaw - self.pick_yaw)
-        facts = self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH,
-                                   self.pick_yaw, then_down_to=self.grip_z)
         return {'grip_yaw_deg': round(math.degrees(self.pick_yaw)), **facts}
+
+    def first_that_plans(self, yaws, x, y, down_to):
+        """
+        Go above (x, y) with the first of `yaws` the arm finds a posture and path for.
+
+        At (0.49, -0.23) a hand turned 90 degrees found no posture at all, square it did: a yaw
+        that cannot be planned is passed over, as nothing has moved yet. Return it and the facts.
+        """
+        why = []
+        for yaw in yaws:
+            try:
+                facts = self.arm.move_hand(x, y, down_to + APPROACH, yaw, then_down_to=down_to)
+            except NoPlan as error:
+                why.append(f'{round(math.degrees(yaw))} degrees: {error}')
+                continue
+            if why:
+                facts['passed_over'] = why
+            return yaw, facts
+        raise NoPlan('; '.join(why))
 
     def descend(self):
         self.arm.remove_object(self.name)       # the fingers are about to surround it
@@ -301,9 +390,7 @@ class Moves:
         if not yaws:
             raise RuntimeError(f'({self.x:.3f}, {self.y:.3f}) has cubes beside it on both axes: '
                                'the fingers would hit one whichever way they set it down')
-        self.place_yaw = yaws[0]
-        facts = self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.place_yaw,
-                                   then_down_to=self.place_z)
+        self.place_yaw, facts = self.first_that_plans(yaws, self.x, self.y, self.place_z)
         return {'place_yaw_deg': round(math.degrees(self.place_yaw)), **facts}
 
     def lower(self):

@@ -4,6 +4,13 @@ One pick-and-place task as a behaviour tree (py_trees).
     ? task
     ├── → pick and place
     │   ├── look                with the camera: the arm out of view, fresh cube poses
+    │   ├── ⟳ uncover           until nothing is on the cube, giving up after MAX_UNCOVER lifts
+    │   │   └── ? clear or lift one off
+    │   │       ├── clear?      no cube on it, by what the robot believes
+    │   │       └── → lift one off
+    │   │           ├── move top away   the top cube on it to a free spot: a task of its own
+    │   │           ├── look again      and see what is under it (an unknown cube gets a name)
+    │   │           └── again
     │   ├── open, approach, descend, grip, lift
     │   ├── holding?            the fingers rest on a cube's faces, not closed on nothing
     │   └── carry, lower, release, withdraw
@@ -20,9 +27,9 @@ sense (its fingers), not Isaac's truth. Every node is a step of the task's
 record (steps.py), so each prints one line as it ends, and the tree with every node's outcome is
 kept with the result.
 
-The robot's moves block until they end, so one tick runs the whole tree. `work` provides them: one
-method per step, returning the step's facts or raising RuntimeError, and one per check, returning
-(answer, facts).
+The robot's moves block until they end, so a tick runs as far as the tree can go; only uncover
+asks for another tick, to check again. `work` provides the moves: one method per step, returning
+the step's facts or raising RuntimeError, and one per check, returning (answer, facts).
 """
 import time
 
@@ -30,6 +37,7 @@ import py_trees
 from py_trees.common import Status
 
 PICK = ['approach', 'descend', 'grip', 'lift']        # after look and open (work.open_fingers)
+MAX_UNCOVER = 5         # cubes lifted off the one to pick: after that many it gives up
 PLACE = ['carry', 'lower', 'release', 'withdraw']
 
 
@@ -72,13 +80,45 @@ class Check(py_trees.behaviour.Behaviour):
         return Status.SUCCESS if answer else Status.FAILURE
 
 
+class Until(py_trees.decorators.Decorator):
+    """
+    Tick the child again while it fails, up to `limit` times, unless `gave_up` says to stop.
+
+    py_trees' Retry also retries a step that failed for good, such as a cube no posture can reach;
+    a lift that failed should end the task, not run again four times.
+    """
+
+    def __init__(self, name, child, limit, gave_up):
+        super().__init__(name=name, child=child)
+        self.limit, self.gave_up, self.tries = limit, gave_up, 0
+
+    def initialise(self):
+        self.tries = 0
+
+    def update(self):
+        if self.decorated.status != Status.FAILURE:
+            return self.decorated.status
+        self.tries += 1
+        if self.tries >= self.limit or self.gave_up():
+            return Status.FAILURE
+        return Status.RUNNING
+
+
 def task_tree(work, steps):
     """Build the tree of one task; `work` provides the moves and checks, `steps` the record."""
     def act(name):
         return Act(name, getattr(work, name.replace(' ', '_')), steps)
 
+    lift_one_off = py_trees.composites.Sequence('lift one off', memory=True, children=[
+        act('move top away'), act('look again'), py_trees.behaviours.Failure('again'),
+    ])
+    uncover = Until('uncover', py_trees.composites.Selector(
+        'clear or lift one off', memory=True,
+        children=[Check('clear?', work.clear, steps), lift_one_off]),
+        MAX_UNCOVER, work.gave_up)
     pick_place = py_trees.composites.Sequence('pick and place', memory=True, children=[
         act('look'),
+        uncover,
         Act('open', work.open_fingers, steps),
         *[act(name) for name in PICK],
         Check('holding?', work.holding, steps, must=True),
@@ -92,6 +132,14 @@ def task_tree(work, steps):
         put_down_if_held, act('let go'), act('to ready'),
     ])
     return py_trees.composites.Selector('task', memory=True, children=[pick_place, recover])
+
+
+def run(tree):
+    """Tick the tree until it has an answer."""
+    tree.tick_once()
+    while tree.status == Status.RUNNING:
+        tree.tick_once()
+    return tree.status
 
 
 def picture(tree):

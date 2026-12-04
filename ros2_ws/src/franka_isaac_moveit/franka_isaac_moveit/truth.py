@@ -35,7 +35,8 @@ class Truth:
         """Keep the poses on `topic`, and on `also` without counting those as fresh."""
         self._node = node
         self._poses = {}
-        self._when = {}
+        self._when = {}     # when each pose last came on `topic`: a fresh sighting
+        self._heard = {}    # when each pose last came on either
         node.create_subscription(TFMessage, topic, self._on_message, 10)
         if also:
             node.create_subscription(TFMessage, also, lambda m: self._on_message(m, False), 10)
@@ -44,6 +45,7 @@ class Truth:
         for t in msg.transforms:
             if t.header.frame_id == BASE:
                 self._poses[t.child_frame_id] = to_pose(t.transform)
+                self._heard[t.child_frame_id] = time.monotonic()
                 if fresh:
                     self._when[t.child_frame_id] = time.monotonic()
 
@@ -86,6 +88,16 @@ class Truth:
     def frames(self):
         self.refresh()
         return list(self._poses)
+
+    def forget_unheard_since(self, since):
+        """Drop every pose that has not come since `since`: it is no longer published."""
+        for frame in [f for f, t in self._heard.items() if t < since]:
+            del self._poses[frame], self._heard[frame]
+            self._when.pop(frame, None)
+
+    def fresh_since(self, since):
+        """Return the frames that came on the main topic after `since`."""
+        return [f for f, t in self._when.items() if t > since]
 
     def poses(self):
         """Return every latest pose, by frame, after one wait for messages."""
