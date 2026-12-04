@@ -20,6 +20,7 @@ import pathlib
 import time
 
 from franka_isaac_moveit.arm import Arm, TABLE_TOP
+from franka_isaac_moveit.grasp import fold, free_yaws
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, task_tree
 from franka_isaac_moveit.truth import Pose, Truth
@@ -55,10 +56,17 @@ class Task:
     label: str
     cube: str
     to: list = None     # [x, y] on the table, in panda_link0
-    onto: str = None    # or the cube to put it on
+    onto: object = None     # or the cube to put it on, or two cubes to bridge (a list)
+
+    def bases(self):
+        if not self.onto:
+            return []
+        return [self.onto] if isinstance(self.onto, str) else list(self.onto)
 
     def goal(self):
-        return f'on {self.onto}' if self.onto else f'to ({self.to[0]:.2f}, {self.to[1]:.2f})'
+        if self.onto:
+            return 'on ' + ' and '.join(self.bases())
+        return f'to ({self.to[0]:.2f}, {self.to[1]:.2f})'
 
 
 @dataclass
@@ -134,6 +142,11 @@ class PickPlace:
             facts = {'cube_mm': [round(v * 1000) for v in (cube.x, cube.y, cube.z)], **facts}
         return facts
 
+    def cube_poses(self, leave_out=()):
+        """Where the robot believes every cube is, but those in `leave_out`."""
+        return [pose for name, pose in self.seen.poses().items()
+                if name not in leave_out and name != CAMERA_FRAME and not name.startswith('panda')]
+
     def truth_name(self, name):
         """
         Return Isaac's name for the cube the robot calls `name`: the true cube nearest its pose.
@@ -165,12 +178,16 @@ class PickPlace:
         drawing = picture(tree)
         print(drawing, flush=True)
         # Judged by the truth, on the cubes Isaac has where the robot saw its cubes at the start.
-        base = moves.base_before
-        target = (base.x, base.y) if base else tuple(task.to or (0.0, 0.0))
-        bottom_z = base.z + CUBE_SIZE / 2 if base else TABLE_TOP
-        base_after = self.truth.pose(moves.truth_base) if base else None
+        bases = moves.bases_before
+        if bases:
+            target = (sum(b.x for b in bases) / len(bases), sum(b.y for b in bases) / len(bases))
+            bottom_z = max(b.z for b in bases) + CUBE_SIZE / 2
+            base_moved = max(moved(b, self.truth.pose(name))
+                             for b, name in zip(bases, moves.truth_bases))
+        else:
+            target, bottom_z, base_moved = tuple(task.to or (0.0, 0.0)), TABLE_TOP, 0.0
         final = self.truth.pose(moves.truth_cube) if moves.truth_cube else Pose(0, 0, 0, 0)
-        result = judge(task, target, bottom_z, moves.rise, final, moved(base, base_after),
+        result = judge(task, target, bottom_z, moves.rise, final, base_moved,
                        time.monotonic() - start, failure or self.steps.why())
         result.failed_at = self.steps.failed_at()
         result.steps = self.steps.as_list()
@@ -196,33 +213,39 @@ class Moves:
         self.cube = None        # where the cube was when the pick started
         self.grip_z = None
         self.rise = 0.0         # how far the cube rose with the hand, by the truth, for the record
+        self.bases = job.bases()
         self.truth_cube = job.cube if not task.camera else None     # Isaac's names, from `look`
-        self.truth_base = job.onto if not task.camera else None
-        self.base_before = None     # where the cube to stack on truly was at the start
+        self.truth_bases = list(self.bases) if not task.camera else []
+        self.bases_before = []      # where the cubes to stack on truly were at the start
+        self.pick_yaw = self.place_yaw = None   # the hand's, chosen to miss the cubes nearby
+        self.held_yaw = 0.0         # the cube's yaw in the hand
 
     def look(self):
         """With the camera: clear the view, take fresh poses, set MoveIt's scene and the goal."""
         facts = {}
-        needed = [self.name] + ([self.job.onto] if self.job.onto else [])
+        needed = [self.name] + self.bases
         if self.task.camera:
             start = time.monotonic()
             facts = self.arm.move_ready()               # the arm out of the camera's view
+            cleared = time.monotonic()
             self.task.look_request.publish(Empty())
-            hidden = self.seen.wait_since(needed, start)
+            hidden = self.seen.wait_since(needed, cleared)
+            facts.update(clearing_s=round(cleared - start, 1),
+                         seeing_s=round(time.monotonic() - cleared, 1))
             if hidden:
                 raise RuntimeError(f'the camera does not see {", ".join(hidden)}')
             self.truth_cube = self.task.truth_name(self.name)
-            if self.job.onto:
-                self.truth_base = self.task.truth_name(self.job.onto)
+            self.truth_bases = [self.task.truth_name(b) for b in self.bases]
             facts['seen_off_mm'] = {n: round(self.seen.pose(n).distance_xy(
                 self.truth.pose(t).x, self.truth.pose(t).y) * 1000, 1)
-                for n, t in zip(needed, [self.truth_cube, self.truth_base])}
-        if self.job.onto:
-            self.base_before = self.truth.pose(self.truth_base)
+                for n, t in zip(needed, [self.truth_cube] + self.truth_bases)}
+        self.bases_before = [self.truth.pose(t) for t in self.truth_bases]
         self.task.sync_scene()
-        if self.job.onto:
-            base = self.seen.pose(self.job.onto)
-            self.x, self.y, self.bottom_z = base.x, base.y, base.z + CUBE_SIZE / 2
+        if self.bases:                          # centred on them, on the highest
+            bases = [self.seen.pose(b) for b in self.bases]
+            self.x = sum(b.x for b in bases) / len(bases)
+            self.y = sum(b.y for b in bases) / len(bases)
+            self.bottom_z = max(b.z for b in bases) + CUBE_SIZE / 2
         else:
             (self.x, self.y), self.bottom_z = self.job.to, TABLE_TOP
         # The hand's height when letting go.
@@ -234,14 +257,22 @@ class Moves:
 
     def approach(self):
         self.cube = self.seen.pose(self.name)
-        self.cube.yaw = square_yaw(self.cube.yaw)
         self.grip_z = self.cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE + FINGERTIP
-        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH,
-                                  self.cube.yaw, then_down_to=self.grip_z)
+        others = self.task.cube_poses(leave_out=[self.name])
+        yaws = free_yaws(self.cube.x, self.cube.y, self.cube.yaw,
+                         self.grip_z - FINGERTIP, others)
+        if not yaws:
+            raise RuntimeError(f'{self.name} has cubes beside it on both axes: the fingers would '
+                               'hit one whichever way they grip it')
+        self.pick_yaw = yaws[0]
+        self.held_yaw = fold(self.cube.yaw - self.pick_yaw)
+        facts = self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH,
+                                   self.pick_yaw, then_down_to=self.grip_z)
+        return {'grip_yaw_deg': round(math.degrees(self.pick_yaw)), **facts}
 
     def descend(self):
         self.arm.remove_object(self.name)       # the fingers are about to surround it
-        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z, self.cube.yaw,
+        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z, self.pick_yaw,
                                   linear=True)
 
     def grip(self):
@@ -250,33 +281,42 @@ class Moves:
         return facts
 
     def lift(self):
-        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH, self.cube.yaw,
+        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH, self.pick_yaw,
                                   linear=True)
 
     def holding(self):
         held, finger_mm = self.task.holding()
-        self.rise = self.truth.pose(self.name).z - self.cube.z
+        self.rise = self.truth.pose(self.truth_cube).z - self.cube.z
         facts = {'finger_mm': finger_mm, 'rise_mm': round(self.rise * 1000)}
         if not held:
             facts['why'] = 'the fingers hold no cube: it slipped or was never gripped'
         return held, facts
 
     def carry(self):
-        return self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.cube.yaw,
-                                  then_down_to=self.place_z)
+        # Set the cube down square to panda_link0, the hand turned to miss the cubes there.
+        others = self.task.cube_poses(leave_out=[self.name] + self.bases)
+        yaws = free_yaws(self.x, self.y, -self.held_yaw, self.place_z - FINGERTIP, others)
+        if not yaws:
+            raise RuntimeError(f'({self.x:.3f}, {self.y:.3f}) has cubes beside it on both axes: '
+                               'the fingers would hit one whichever way they set it down')
+        self.place_yaw = yaws[0]
+        facts = self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.place_yaw,
+                                   then_down_to=self.place_z)
+        return {'place_yaw_deg': round(math.degrees(self.place_yaw)), **facts}
 
     def lower(self):
-        return self.arm.move_hand(self.x, self.y, self.place_z, self.cube.yaw, linear=True)
+        return self.arm.move_hand(self.x, self.y, self.place_z, self.place_yaw, linear=True)
 
     def release(self):
         return self.let_go()
 
     def withdraw(self):
-        facts = self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.cube.yaw,
+        facts = self.arm.move_hand(self.x, self.y, self.place_z + APPROACH, self.place_yaw,
                                    linear=True)
         time.sleep(SETTLE_S)
         # Where it was put down; the camera may not see it under the hand. The next look updates.
-        put = Pose(self.x, self.y, self.bottom_z + CUBE_SIZE / 2, self.cube.yaw)
+        put = Pose(self.x, self.y, self.bottom_z + CUBE_SIZE / 2,
+                   fold(self.place_yaw + self.held_yaw))
         self.arm.add_cube(self.name, put, CUBE_SIZE)
         if self.task.camera:
             self.task.report_moved(self.name, put)
@@ -287,7 +327,7 @@ class Moves:
         return not held, {'finger_mm': finger_mm}
 
     def put_down(self):
-        return self.task.lower_held_cube(self.cube.yaw if self.cube else 0.0)
+        return self.task.lower_held_cube(self.pick_yaw if self.pick_yaw is not None else 0.0)
 
     def let_go(self):
         facts = self.arm.open_fingers()
@@ -297,17 +337,6 @@ class Moves:
 
     def to_ready(self):
         return self.arm.move_ready()
-
-
-def square_yaw(yaw):
-    """
-    Return the hand yaw to grip a cube turned by `yaw`: within 45 degrees of zero.
-
-    A cube looks the same every 90 degrees, so the hand need not follow its reported yaw round; a
-    cube that tipped or spun would otherwise turn the wrist towards its limit for nothing.
-    """
-    quarter = math.pi / 2
-    return yaw - quarter * round(yaw / quarter)
 
 
 def moved(before: Pose, after: Pose):
@@ -334,8 +363,9 @@ def judge(task, target, bottom_z, rise, final: Pose, base_moved, seconds, failur
 def load_tasks(args):
     if args.tasks != NONE:
         return [Task(**entry) for entry in yaml.safe_load(pathlib.Path(args.tasks).read_text())]
-    if args.onto != NONE:
-        return [Task('t1', args.cube, onto=args.onto)]
+    if args.onto != NONE:       # one cube, or two to bridge: onto:=red_1,blue_1
+        bases = args.onto.split(',')
+        return [Task('t1', args.cube, onto=bases[0] if len(bases) == 1 else bases)]
     return [Task('t1', args.cube, to=list(args.to))]
 
 
@@ -381,7 +411,7 @@ def main():
     # A fixed 2 s wait at times ended before the first truth message came (KeyError: 'red_cube').
     # With the camera, the cubes are waited for in `look`, once the arm is out of the way: the
     # last task leaves the hand over the cube it put down, hiding it and those around it.
-    cubes = {job.cube for job in jobs} | {job.onto for job in jobs if job.onto}
+    cubes = {job.cube for job in jobs} | {base for job in jobs for base in job.bases()}
     missing = truth.wait_for({HAND_FRAME} | (cubes if seen is None else set()))
     if missing:
         print(f'no true pose of {", ".join(missing)} on /isaac_truth_tf: is Isaac playing, and '

@@ -73,6 +73,9 @@ LAYOUTS = {
     # Same colours touching, in rows of three.
     'rows': {**_row('red', 0.40, -0.18, 3), **_row('blue', 0.40, 0.0, 3),
              **_row('green', 0.40, 0.18, 3)},
+    # The rows turned: same colours touching along y, so a gripping hand must turn 90 degrees.
+    'columns': {f'{colour}_{i + 1}': (colour, x, -0.06 + i * (CUBE_SIZE + GAP), 0)
+                for colour, x in (('red', 0.38), ('blue', 0.52), ('green', 0.66)) for i in range(3)},
     # A tower of three colours, a tower of two reds, the rest spread out.
     'towers': {'red_1': ('red', 0.40, -0.15, 0), 'blue_1': ('blue', 0.40, -0.15, 1),
                'green_1': ('green', 0.40, -0.15, 2), 'red_2': ('red', 0.55, 0.10, 0),

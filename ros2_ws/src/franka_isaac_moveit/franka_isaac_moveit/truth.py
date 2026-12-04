@@ -83,6 +83,11 @@ class Truth:
         self.refresh()
         return list(self._poses)
 
+    def poses(self):
+        """Return every latest pose, by frame, after one wait for messages."""
+        self.refresh()
+        return dict(self._poses)
+
 
 def to_pose(transform) -> Pose:
     t, q = transform.translation, transform.rotation
