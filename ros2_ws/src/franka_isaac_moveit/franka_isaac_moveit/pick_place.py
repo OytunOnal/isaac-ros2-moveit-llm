@@ -9,6 +9,11 @@ this node:
 
     ros2 launch franka_isaac_moveit pick_place.launch.py tasks:=eval/pick_place.yaml
     ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_1 x:=0.35 y:=-0.05
+    ros2 launch franka_isaac_moveit pick_place.launch.py shape:=tower cubes:=red_1,blue_1
+
+A shape (shapes.py) is planned from what the robot sees once the arm is out of the way, built
+task by task, stopped at the first task that fails, and judged as a whole: is there a cube of the
+right colour at every spot of the shape, by Isaac's truth.
 """
 import argparse
 from dataclasses import asdict, dataclass
@@ -21,6 +26,7 @@ import time
 
 from franka_isaac_moveit.arm import Arm, hand_at, NoPlan, TABLE_TOP
 from franka_isaac_moveit.grasp import fold, free_spot, free_yaws
+from franka_isaac_moveit.shapes import expected, KINDS, plan, ShapeError
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
 from franka_isaac_moveit.tilted import FLAT_DEG, grips, tilt_deg, up_axis
@@ -511,6 +517,38 @@ def judge(task, target, bottom_z, rise, final: Pose, base_moved, seconds, failur
     )
 
 
+def plan_shape(task: PickPlace, args):
+    """Plan the shape asked for from where the robot sees the cubes now; None if it cannot."""
+    if task.camera:
+        task.arm.move_ready()                   # the arm out of the camera's view
+        cleared = time.monotonic()
+        task.look_request.publish(Empty())
+        task.seen.wait_since(args.cubes.split(','), cleared)
+    now = {name: (p.x, p.y, max(0, round((p.z - TABLE_TOP - CUBE_SIZE / 2) / CUBE_SIZE)))
+           for name, p in task.cubes().items()}
+    try:
+        return plan(args.shape, args.cubes.split(','), args.to, args.along, now)
+    except (ShapeError, KeyError) as error:
+        print(f'cannot build the {args.shape}: {error}', flush=True)
+        return None
+
+
+def judge_shape(truth: Truth, args):
+    """Return, per spot of the shape, whether a true cube of the right colour stands there."""
+    cubes = {f: p for f, p in truth.poses().items() if f.split('_')[0] in ('red', 'green', 'blue')}
+    spots = []
+    for name, (x, y, level) in expected(args.shape, args.cubes.split(','), args.to,
+                                        args.along).items():
+        z = TABLE_TOP + CUBE_SIZE / 2 + level * CUBE_SIZE
+        same = [p for f, p in cubes.items() if f.split('_')[0] == name.split('_')[0]]
+        nearest = min(same, key=lambda p: math.dist((p.x, p.y, p.z), (x, y, z)))
+        off_xy, off_z = nearest.distance_xy(x, y), nearest.z - z
+        spots.append({'cube': name, 'spot': [round(x, 3), round(y, 3), level],
+                      'off_xy_mm': round(off_xy * 1000, 1), 'off_z_mm': round(off_z * 1000, 1),
+                      'there': off_xy <= PLACED_XY and abs(off_z) <= PLACED_Z})
+    return spots
+
+
 def load_tasks(args):
     if args.tasks != NONE:
         return [Task(**entry) for entry in yaml.safe_load(pathlib.Path(args.tasks).read_text())]
@@ -541,12 +579,25 @@ def summary(results, source):
     return '\n'.join(lines) + '\n'
 
 
+def shape_table(spots, built):
+    lines = ['', f'## Shape: {"built" if built else "not built"}', '',
+             '| cube | spot (x, y, level) | off (mm) | height off (mm) | there |',
+             '|---|---|---|---|---|']
+    lines += [f'| {s["cube"]} | {s["spot"]} | {s["off_xy_mm"]} | {s["off_z_mm"]} '
+              f'| {"yes" if s["there"] else "no"} |' for s in spots]
+    return '\n'.join(lines) + '\n'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument('--tasks', default=NONE, help='YAML list of tasks; overrides the rest')
     parser.add_argument('--cube', default='red_1')
     parser.add_argument('--to', nargs=2, type=float, default=[0.35, -0.05], metavar=('X', 'Y'))
     parser.add_argument('--onto', default=NONE, help='put the cube on this one instead')
+    parser.add_argument('--shape', default=NONE, help=f'build a shape: {", ".join(KINDS)}; '
+                        'with --cubes, centred at --to')
+    parser.add_argument('--cubes', default=NONE, help='its cubes in building order')
+    parser.add_argument('--along', default='y', choices=['x', 'y'], help='the axis its rows run')
     parser.add_argument('--until', default=NONE, help='halt after this step, e.g. lift')
     parser.add_argument('--out', default='results')
     parser.add_argument('--source', default='camera', choices=['camera', 'truth'],
@@ -560,11 +611,13 @@ def main():
         seen = Truth(io, 'cube_poses', also='cube_poses_remembered')
     until = args.until if args.until != NONE else ''
     task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), truth, until, seen)
-    jobs = load_tasks(args)
+    jobs = load_tasks(args) if args.shape == NONE else []      # a shape's: once it is seen
     # A fixed 2 s wait at times ended before the first truth message came (KeyError: 'red_cube').
     # With the camera, the cubes are waited for in `look`, once the arm is out of the way: the
     # last task leaves the hand over the cube it put down, hiding it and those around it.
     cubes = {job.cube for job in jobs} | {base for job in jobs for base in job.bases()}
+    if args.shape != NONE:
+        cubes = set(args.cubes.split(','))
     missing = truth.wait_for({HAND_FRAME} | (cubes if seen is None else set()))
     if missing:
         print(f'no true pose of {", ".join(missing)} on /isaac_truth_tf: is Isaac playing, and '
@@ -573,14 +626,31 @@ def main():
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f'pick_place-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
+    if args.shape != NONE:
+        planned = plan_shape(task, args)
+        if planned is None:
+            os._exit(1)
+        jobs = [Task(**entry) for entry in planned]
+        print('plan: ' + '; '.join(f'{j.cube} {j.goal()}' for j in jobs), flush=True)
     results = []
     for job in jobs:
         results.append(task.run(job))
         with path.with_suffix('.jsonl').open('a') as f:    # saved as it goes, see the end
             f.write(json.dumps(asdict(results[-1])) + '\n')
         print(json.dumps(asdict(results[-1])), flush=True)
+        if args.shape != NONE and not results[-1].placed:
+            print(f'stopped: {job.label} failed, and the rest of the shape would stand on it',
+                  flush=True)
+            break
     source = args.tasks if args.tasks != NONE else 'single task'
-    path.with_suffix('.md').write_text(summary(results, source))
+    text = summary(results, source)
+    if args.shape != NONE:
+        spots = judge_shape(truth, args)
+        built = all(s['there'] for s in spots)
+        source = f'{args.shape} of {args.cubes} at ({args.to[0]}, {args.to[1]})'
+        text = summary(results, source) + shape_table(spots, built)
+        print(json.dumps({'shape': args.shape, 'built': built, 'spots': spots}), flush=True)
+    path.with_suffix('.md').write_text(text)
     print(f'Wrote {path}.jsonl and .md', flush=True)
     # MoveItPy crashes the process while it is torn down (segfault, after the work is done and
     # saved), whichever order it and rclpy are shut down in. End the process directly instead.

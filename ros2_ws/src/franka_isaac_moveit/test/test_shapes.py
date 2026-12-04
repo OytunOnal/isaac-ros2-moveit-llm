@@ -1,0 +1,60 @@
+"""Shapes become pick-and-place tasks in order, onto free spots only."""
+import math
+
+from franka_isaac_moveit.shapes import expected, plan, ROW_APART, ShapeError, STEP
+import pytest
+
+AT = (0.45, 0.10)
+
+
+def test_a_row_is_centred_on_its_spot_one_step_apart():
+    tasks = plan('row', ['red_1', 'blue_1', 'green_1'], AT, along='y')
+    assert [t['to'] for t in tasks] == [[0.45, round(0.10 - STEP, 4)], [0.45, 0.10],
+                                        [0.45, round(0.10 + STEP, 4)]]
+
+
+def test_a_tower_puts_each_cube_on_the_one_before():
+    tasks = plan('tower', ['red_1', 'blue_1', 'green_1'], AT)
+    assert tasks == [{'label': 'shape1', 'cube': 'red_1', 'to': [0.45, 0.10]},
+                     {'label': 'shape2', 'cube': 'blue_1', 'onto': 'red_1'},
+                     {'label': 'shape3', 'cube': 'green_1', 'onto': 'blue_1'}]
+    assert expected('tower', ['red_1', 'blue_1', 'green_1'], AT)['green_1'] == (0.45, 0.10, 2)
+
+
+def test_a_pyramid_of_six_bridges_each_layer_across_the_one_below():
+    cubes = ['red_1', 'red_2', 'red_3', 'blue_1', 'blue_2', 'green_1']
+    tasks = plan('pyramid', cubes, AT)
+    onto = [t.get('onto') for t in tasks]
+    assert onto == [None, None, None, ['red_1', 'red_2'], ['red_2', 'red_3'], ['blue_1', 'blue_2']]
+    top = expected('pyramid', cubes, AT)['green_1']
+    assert math.isclose(top[0], 0.45) and math.isclose(top[1], 0.10) and top[2] == 2
+
+
+def test_sort_makes_a_row_per_colour_rows_apart():
+    cubes = ['red_1', 'blue_1', 'red_2', 'blue_2']
+    final = expected('sort', cubes, AT, along='y')
+    assert math.isclose(final['red_1'][0], final['red_2'][0])
+    assert math.isclose(final['blue_1'][0] - final['red_1'][0], ROW_APART)
+    assert math.isclose(final['red_2'][1] - final['red_1'][1], STEP)
+
+
+def test_a_spot_taken_by_another_cube_is_refused():
+    with pytest.raises(ShapeError, match='green_3 is there'):
+        now = {'red_1': (0.3, -0.2), 'blue_1': (0.6, -0.2), 'green_3': (0.45, 0.13)}
+        plan('row', ['red_1', 'blue_1'], AT, cubes_now=now)
+
+
+def test_a_cube_of_the_shape_moved_out_first_frees_its_spot():
+    # blue_1 sits where red_1 goes; it is not moved first, so that is refused...
+    now = {'red_1': (0.3, -0.2), 'blue_1': (0.45, 0.10)}
+    with pytest.raises(ShapeError, match='blue_1 is there'):
+        plan('tower', ['red_1', 'blue_1'], AT, cubes_now=now)
+    # ...but a cube already standing where the tower starts can be its base.
+    assert plan('tower', ['blue_1', 'red_1'], AT, cubes_now=now)[1]['onto'] == 'blue_1'
+
+
+def test_wrong_counts_are_refused():
+    with pytest.raises(ShapeError):
+        plan('pyramid', ['red_1', 'red_2'], AT)
+    with pytest.raises(ShapeError):
+        plan('row', ['red_1', 'red_1'], AT)
