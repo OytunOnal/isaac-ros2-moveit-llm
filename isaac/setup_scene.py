@@ -87,9 +87,10 @@ LAYOUTS = {
                         ('blue', 2), ('blue', 3), ('green', 3), ('red', 3)],
                        [(x, y) for x in (0.35, 0.50, 0.65) for y in (-0.20, 0.0, 0.20)])}.items(),
                    (12, 37, 5, 44, 23, 30, 18, 41, 8))},
-    # Seven cubes dropped into the bin (BINS), which lies flat room for six, from staggered
-    # heights and tilted (fixed angles: the same drop each time); two on the table. Dropped onto
-    # the open table, piled cubes slid off and all came to rest flat.
+    # Seven cubes dropped into the bin (BINS) from staggered heights and tilted (fixed angles:
+    # the same drop each time); two on the table. Dropped onto the open table, piled cubes slid
+    # off and all came to rest flat. In a bin 16 x 12 cm inside the open fingers (137 mm across)
+    # could not reach a cube by a wall; in this one, 24 x 20 cm, three still rest tilted.
     'bin': {'red_1': ('red', 0.455, -0.045, 0.3, 20, 30, 10),
             'blue_1': ('blue', 0.50, -0.04, 1.4, 60, 25, 40),
             'green_1': ('green', 0.545, -0.005, 2.5, 5, 40, 35),
@@ -276,7 +277,7 @@ def place_cubes(stage, layout):
 
 # A shallow open bin on the table, for layouts that use one: centre x, y in panda_link0, inner
 # length (x) and width (y), wall height and thickness, m. Static: the walls do not move.
-BINS = {'bin': (0.50, -0.02, 0.16, 0.12, 0.05, 0.01)}
+BINS = {'bin': (0.50, -0.02, 0.24, 0.20, 0.05, 0.01)}
 BIN = '/World/bin'
 
 

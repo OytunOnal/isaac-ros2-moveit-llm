@@ -204,7 +204,11 @@ def cube_from_faces(colour, faces):
         axes.append(in_plane_edge(faces[0]))
     axes.append(np.cross(axes[0], axes[1]))
     u, _, vt = np.linalg.svd(np.column_stack(axes[:3]))
-    rotation = u @ vt               # the nearest true rotation
+    rotation = u @ vt               # the nearest orthonormal axes
+    if np.linalg.det(rotation) < 0:
+        # Three faces' normals can make a mirror image; a cube is the same with an axis flipped,
+        # and a mirror is no rotation: as a quaternion, a cube tilted 46.7 degrees read 20.1.
+        rotation[:, 2] *= -1
     centre = np.zeros(3)
     for k in range(3):
         axis = rotation[:, k]

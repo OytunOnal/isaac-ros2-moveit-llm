@@ -59,7 +59,7 @@ TABLE_CENTER = (0.64, 0.0, TABLE_TOP - TABLE_SIZE[2] / 2)
 # The bin of isaac/setup_scene.py (BINS): inner length (x) and width (y), wall height and
 # thickness, m. Where it stands comes on /isaac_truth_tf as frame 'bin', as a fixture's would be
 # known from calibration, like the camera's.
-BIN_SIZE = (0.16, 0.12, 0.05, 0.01)
+BIN_SIZE = (0.24, 0.20, 0.05, 0.01)
 BASE_LINK = 'panda_link0'
 ARM_GROUP = 'panda_arm'
 READY = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]   # the SRDF's "ready" posture, rad
