@@ -114,8 +114,11 @@ class PickPlace:
         planned without any of them as obstacles, unnoticed: the count goes into the record.
         """
         self.arm.add_table()
+        fixture = self.truth.poses().get('bin')
+        if fixture is not None:
+            self.arm.add_bin(fixture)
         cubes = {f: p for f, p in self.seen.poses().items()
-                 if f != CAMERA_FRAME and not f.startswith('panda')}
+                 if f not in (CAMERA_FRAME, 'bin') and not f.startswith('panda')}
         for frame, pose in cubes.items():
             self.arm.add_cube(frame, pose, CUBE_SIZE)
         return len(cubes)

@@ -23,6 +23,8 @@ OLD_FRAMES = {
 # isaac/setup_scene.py layouts, saved with Isaac's true poses: nine cubes spread out, in rows of
 # one colour touching, in towers (only the top of each shows), and turned by up to 45 degrees.
 LAYOUTS = ['grid9', 'rows', 'towers', 'turned']
+# Cubes under others that show enough of a side to be found: the middle of the tall tower.
+SIDE_SHOWN = {'towers': ['blue_1']}
 
 
 def visible(frame):
@@ -30,11 +32,19 @@ def visible(frame):
     if frame in OLD_FRAMES:
         return [(c, x, y, RESTING_Z, 0, 0.0) for c, (x, y) in OLD_FRAMES[frame].items()]
     truth = json.loads((DATA / f'{frame}_truth.json').read_text())
-    cubes = [(name.split('_')[0], *pose[:3], yaw(*pose[3:])) for name, pose in truth.items()
+    cubes = [(name.split('_')[0], *pose[:3], yaw(*pose[3:]), name) for name, pose in truth.items()
              if '_' in name and name.split('_')[0] in ('red', 'green', 'blue')]
-    tops = [c for c in cubes if not any(math.hypot(o[1] - c[1], o[2] - c[2]) < CUBE_SIZE / 2
-                                        and o[3] > c[3] + CUBE_SIZE / 2 for o in cubes)]
+    tops = [c[:5] for c in cubes if c[5] in SIDE_SHOWN.get(frame, []) or not any(
+        math.hypot(o[1] - c[1], o[2] - c[2]) < CUBE_SIZE / 2 and o[3] > c[3] + CUBE_SIZE / 2
+        for o in cubes)]
     return [(c, x, y, z, round((z - RESTING_Z) / CUBE_SIZE), w) for c, x, y, z, w in tops]
+
+
+def level_seen_from_side(frame, x, y):
+    if frame not in SIDE_SHOWN:
+        return False
+    truth = json.loads((DATA / f'{frame}_truth.json').read_text())
+    return any(math.hypot(truth[n][0] - x, truth[n][1] - y) < 0.001 for n in SIDE_SHOWN[frame])
 
 
 def yaw(qx, qy, qz, qw):
@@ -58,6 +68,7 @@ def test_every_visible_cube_within_a_millimetre_and_a_half(frame):
         cube = min((c for c in found if c.colour == colour),
                    key=lambda c: math.hypot(c.x - x, c.y - y))
         assert math.hypot(cube.x - x, cube.y - y) < 0.0015, (colour, x, y)
-        assert abs(cube.z - z) < 0.001, (colour, x, y)
+        # Seen by a strip of its side alone, a cube's height is less sure.
+        assert abs(cube.z - z) < (0.002 if level_seen_from_side(frame, x, y) else 0.001)
         assert cube.level == level, (colour, x, y)
         assert yaw_gap(cube.yaw, true_yaw) < math.radians(2), (colour, x, y)

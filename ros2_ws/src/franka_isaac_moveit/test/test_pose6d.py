@@ -13,8 +13,10 @@ INTRINSICS = np.array([[549.74946514, 0, 320], [0, 549.74946514, 240], [0, 0, 1]
 CAMERA_ROTATION = np.diag([1.0, -1.0, -1.0])
 CAMERA_POSITION = np.array([0.5, 0.05, 1.0])
 # How many cubes each layout shows: in the bin two lie under the heap, in towers two under
-# the cubes on top (the middle one of the tall tower shows a side).
-SHOWN = {'bin': 7, 'turned': 9, 'towers': 7, 'rows': 9, 'grid9': 9}
+# the cubes on top (the middle one of the tall tower shows a side). bin2 is the same drop settled
+# another way: one cube's top touched a neighbour's side, and that neighbour's top, tilted like
+# the first's, was taken for the same cube's and pulled its centre 27 mm off.
+SHOWN = {'bin': 7, 'bin2': 7, 'turned': 9, 'towers': 7, 'rows': 9, 'grid9': 9}
 
 
 def truth(frame):

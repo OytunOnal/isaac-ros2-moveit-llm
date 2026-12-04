@@ -87,7 +87,7 @@ LAYOUTS = {
                         ('blue', 2), ('blue', 3), ('green', 3), ('red', 3)],
                        [(x, y) for x in (0.35, 0.50, 0.65) for y in (-0.20, 0.0, 0.20)])}.items(),
                    (12, 37, 5, 44, 23, 30, 18, 41, 8))},
-    # Seven cubes dropped into the bin (BIN), which lies flat room for six, from staggered
+    # Seven cubes dropped into the bin (BINS), which lies flat room for six, from staggered
     # heights and tilted (fixed angles: the same drop each time); two on the table. Dropped onto
     # the open table, piled cubes slid off and all came to rest flat.
     'bin': {'red_1': ('red', 0.455, -0.045, 0.3, 20, 30, 10),
@@ -281,26 +281,28 @@ BIN = '/World/bin'
 
 
 def add_bin(stage, bin_size):
-    """Put a bin's four walls on the table (or take the bin away, for None)."""
+    """Put a bin's four walls on the table (or take the bin away, for None); return if it is."""
     stage.RemovePrim(BIN)
     if bin_size is None:
-        return
+        return False
     to_world = base_to_world(stage)
-    turn = Gf.Quatf(to_world.ExtractRotationQuat())
     cx, cy, length, width, height, wall = bin_size
-    walls = {'near': (cx - (length + wall) / 2, cy, wall, width + 2 * wall),
-             'far': (cx + (length + wall) / 2, cy, wall, width + 2 * wall),
-             'left': (cx, cy + (width + wall) / 2, length, wall),
-             'right': (cx, cy - (width + wall) / 2, length, wall)}
-    UsdGeom.Xform.Define(stage, BIN)
+    # The bin's frame: its floor's centre, square to panda_link0, published with the truth.
+    frame = UsdGeom.Xform.Define(stage, BIN)
+    frame.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(cx, cy, -0.0014)))
+    frame.AddOrientOp().Set(Gf.Quatf(to_world.ExtractRotationQuat()))
+    walls = {'near': (-(length + wall) / 2, 0, wall, width + 2 * wall),
+             'far': ((length + wall) / 2, 0, wall, width + 2 * wall),
+             'left': (0, (width + wall) / 2, length, wall),
+             'right': (0, -(width + wall) / 2, length, wall)}
     for name, (x, y, size_x, size_y) in walls.items():
         box = UsdGeom.Cube.Define(stage, f'{BIN}/{name}')
         box.GetSizeAttr().Set(1.0)
         box.GetDisplayColorAttr().Set([Gf.Vec3f(0.55, 0.45, 0.35)])
-        box.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(x, y, height / 2 - 0.0014)))
-        box.AddOrientOp().Set(turn)
+        box.AddTranslateOp().Set(Gf.Vec3d(x, y, height / 2))
         box.AddScaleOp().Set(Gf.Vec3f(size_x, size_y, height))
         UsdPhysics.CollisionAPI.Apply(box.GetPrim())
+    return True
 
 
 def add_camera(stage):
@@ -398,10 +400,10 @@ if stage.GetPrimAtPath(f'{ROBOT}/panda_hand/{RIGHT}').HasAPI(PhysxSchema.PhysxMi
 mirror_finger_targets()
 layout_name = str(layout) if 'layout' in dir() else 'classic'     # noqa: F821  (an --arg)
 cubes = place_cubes(stage, LAYOUTS[layout_name])
-add_bin(stage, BINS.get(layout_name))
+has_bin = add_bin(stage, BINS.get(layout_name))
 add_camera(stage)
 publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for name in cubes]
-              + [CAMERA])
+              + [CAMERA] + ([BIN] if has_bin else []))
 publish_camera()
 listen_for_gripper()
 for _ in range(SETTLE_FRAMES):         # let the edits settle before Play (see arm_physics)

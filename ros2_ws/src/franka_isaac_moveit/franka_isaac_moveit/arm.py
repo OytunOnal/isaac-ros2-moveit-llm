@@ -54,6 +54,10 @@ HELD_SHRINK = 0.002     # m
 TABLE_TOP = -0.0014
 TABLE_SIZE = (1.62, 3.18, 0.04)
 TABLE_CENTER = (0.64, 0.0, TABLE_TOP - TABLE_SIZE[2] / 2)
+# The bin of isaac/setup_scene.py (BINS): inner length (x) and width (y), wall height and
+# thickness, m. Where it stands comes on /isaac_truth_tf as frame 'bin', as a fixture's would be
+# known from calibration, like the camera's.
+BIN_SIZE = (0.16, 0.12, 0.05, 0.01)
 BASE_LINK = 'panda_link0'
 ARM_GROUP = 'panda_arm'
 READY = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]   # the SRDF's "ready" posture, rad
@@ -320,7 +324,19 @@ class Arm:
             scene.allowed_collision_matrix.set_entry('table', BASE_LINK, True)
 
     def add_cube(self, name, pose, size):
-        self.apply(box(name, (pose.x, pose.y, pose.z), (size,) * 3, pose.yaw))
+        self.apply(box(name, (pose.x, pose.y, pose.z), (size,) * 3, pose.yaw, pose.turn))
+
+    def add_bin(self, pose):
+        """Put the bin's four walls in MoveIt's scene, the bin's floor centre at `pose`."""
+        length, width, height, wall = BIN_SIZE
+        walls = {'near': (-(length + wall) / 2, 0, wall, width + 2 * wall),
+                 'far': ((length + wall) / 2, 0, wall, width + 2 * wall),
+                 'left': (0, (width + wall) / 2, length, wall),
+                 'right': (0, -(width + wall) / 2, length, wall)}
+        cos, sin = math.cos(pose.yaw), math.sin(pose.yaw)
+        for name, (x, y, size_x, size_y) in walls.items():
+            centre = (pose.x + cos * x - sin * y, pose.y + sin * x + cos * y, pose.z + height / 2)
+            self.apply(box(f'bin_{name}', centre, (size_x, size_y, height), pose.yaw))
 
     def remove_object(self, name):
         obj = CollisionObject(id=name, operation=CollisionObject.REMOVE)
@@ -331,7 +347,7 @@ class Arm:
         """Make the cube move with the hand in MoveIt's scene; the fingers may touch it."""
         attached = AttachedCollisionObject(link_name=HAND, touch_links=[HAND, *FINGERS])
         held = size - 2 * HELD_SHRINK
-        attached.object = box(name, (pose.x, pose.y, pose.z), (held,) * 3, pose.yaw)
+        attached.object = box(name, (pose.x, pose.y, pose.z), (held,) * 3, pose.yaw, pose.turn)
         self.scene.process_attached_collision_object(attached)
 
     def detach(self, name):
@@ -385,12 +401,17 @@ def hand_down(x, y, z, yaw):
     return goal
 
 
-def box(name, center, size, yaw=0.0):
+def box(name, center, size, yaw=0.0, turn=None):
+    """Return a box for MoveIt's scene, turned by `yaw` about z or by quaternion `turn`."""
     obj = CollisionObject(id=name, operation=CollisionObject.ADD)
     obj.header.frame_id = BASE
     obj.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=list(size))]
     pose = Pose()
     pose.position.x, pose.position.y, pose.position.z = center
-    pose.orientation.z, pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+    if turn:
+        o = pose.orientation
+        o.x, o.y, o.z, o.w = turn
+    else:
+        pose.orientation.z, pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
     obj.primitive_poses = [pose]
     return obj

@@ -23,6 +23,7 @@ class Pose:
     y: float
     z: float
     yaw: float      # rad about z
+    turn: tuple = None  # (x, y, z, w): the full rotation, when it came with one
 
     def distance_xy(self, x, y):
         return math.hypot(self.x - x, self.y - y)
@@ -108,4 +109,4 @@ class Truth:
 def to_pose(transform) -> Pose:
     t, q = transform.translation, transform.rotation
     yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-    return Pose(t.x, t.y, t.z, yaw)
+    return Pose(t.x, t.y, t.z, yaw, (q.x, q.y, q.z, q.w))

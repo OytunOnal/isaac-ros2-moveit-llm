@@ -35,6 +35,7 @@ class Cube:
     z: float
     yaw: float
     seen: bool = True       # in the latest frame
+    turn: tuple = None      # (x, y, z, w) if tilted, as cube_finder.Seen
 
 
 class Tracker:
@@ -75,7 +76,7 @@ class Tracker:
                 matched[i] = self._new_name(colour, set(matched.values()))
         shown = []
         for i, s in enumerate(seen):
-            cube = Cube(matched[i], colour, s.x, s.y, s.z, s.yaw)
+            cube = Cube(matched[i], colour, s.x, s.y, s.z, s.yaw, turn=s.turn)
             self.cubes[cube.name] = cube
             self._drop_placeholder_at(cube)
             shown.append(cube)
@@ -105,7 +106,8 @@ class Tracker:
     def moved(self, name, x, y, z, yaw):
         """Take the robot's word that it put cube `name` at (x, y, z): look for it there."""
         if name in self.cubes:
-            self.cubes[name] = replace(self.cubes[name], x=x, y=y, z=z, yaw=yaw, seen=False)
+            self.cubes[name] = replace(self.cubes[name], x=x, y=y, z=z, yaw=yaw, seen=False,
+                                       turn=None)
 
     def _placeholder_at(self, cube):
         return any(c.colour == UNKNOWN and distance(cube, c) <= SAME_PLACE

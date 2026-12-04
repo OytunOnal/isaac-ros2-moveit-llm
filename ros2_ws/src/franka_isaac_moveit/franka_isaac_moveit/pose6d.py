@@ -148,26 +148,28 @@ def planar_faces(part, points, normals, intrinsics, depth):
 
 
 def group_faces(faces):
-    """Group faces into cubes: at right angles to each other, and touching."""
-    parent = list(range(len(faces)))
+    """
+    Group faces into cubes: touching, and every face of a group at right angles to the others.
 
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for i in range(len(faces)):
-        for j in range(i + 1, len(faces)):
-            a, b = faces[i], faces[j]
-            if abs(a.normal @ b.normal) > RIGHT_ANGLE:
-                continue
-            if edge_gap(a, b) <= TOUCHING:
-                parent[root(i)] = root(j)
-    groups = {}
-    for i in range(len(faces)):
-        groups.setdefault(root(i), []).append(faces[i])
-    return list(groups.values())
+    Touching pairs join closest first. A cube shows at most one face per axis, so two groups
+    that would hold faces facing the same way stay apart: in a heap, one cube's top touched a
+    neighbour's side, which touched the neighbour's top, tilted like the first's; joined, the
+    neighbour's top pulled the first cube's centre 27 mm off.
+    """
+    pairs = sorted((gap, i, j) for i in range(len(faces)) for j in range(i + 1, len(faces))
+                   if abs(faces[i].normal @ faces[j].normal) <= RIGHT_ANGLE
+                   and (gap := edge_gap(faces[i], faces[j])) <= TOUCHING)
+    group_of = list(range(len(faces)))
+    members = {i: [i] for i in range(len(faces))}
+    for _, i, j in pairs:
+        a, b = group_of[i], group_of[j]
+        if a == b or any(abs(faces[m].normal @ faces[n].normal) > RIGHT_ANGLE
+                         for m in members[a] for n in members[b]):
+            continue
+        for n in members.pop(b):
+            group_of[n] = a
+            members[a].append(n)
+    return [[faces[n] for n in group] for group in members.values()]
 
 
 def edge_gap(a, b, reach=2):
@@ -239,3 +241,14 @@ def in_plane_edge(face):
     turn = math.radians(angle)
     edge = math.cos(turn) * first + math.sin(turn) * second
     return edge / np.linalg.norm(edge)
+
+
+def quaternion(rotation):
+    """Return a rotation matrix as x, y, z, w of a unit quaternion."""
+    r = rotation
+    w = math.sqrt(max(0.0, 1 + r[0, 0] + r[1, 1] + r[2, 2])) / 2
+    x = math.copysign(math.sqrt(max(0.0, 1 + r[0, 0] - r[1, 1] - r[2, 2])) / 2, r[2, 1] - r[1, 2])
+    y = math.copysign(math.sqrt(max(0.0, 1 - r[0, 0] + r[1, 1] - r[2, 2])) / 2, r[0, 2] - r[2, 0])
+    z = math.copysign(math.sqrt(max(0.0, 1 - r[0, 0] - r[1, 1] + r[2, 2])) / 2, r[1, 0] - r[0, 1])
+    norm = math.sqrt(x * x + y * y + z * z + w * w)
+    return (x / norm, y / norm, z / norm, w / norm)
