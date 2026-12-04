@@ -77,3 +77,12 @@ def test_an_uncovered_cube_does_not_take_the_name_of_one_out_of_sight():
     shown = names(tracker.update([seen('green', 0.5, 0.0), seen('red', 0.4, -0.15)]))
     assert 'red_2' in shown and shown['red_2'][1:3] == (0.4, -0.15)
     assert tracker.cubes['red_1'].x == 0.6 and not tracker.cubes['red_1'].seen
+
+
+def test_a_cube_across_two_known_cubes_has_no_placeholder_under_it():
+    tracker = Tracker()
+    tracker.update([seen('red', 0.45, 0.2), seen('blue', 0.502, 0.2)])
+    # green set across both: their tops are half hidden and no longer seen.
+    shown = names(tracker.update([seen('green', 0.476, 0.2, level=1)]))
+    assert shown == {'green_1': ('green', 0.48, 0.2, Z + UP)}
+    assert set(tracker.cubes) == {'red_1', 'blue_1', 'green_1'}

@@ -163,7 +163,6 @@ def merge_repeats(cubes):
 def main():
     import rclpy
     from cv_bridge import CvBridge
-    from geometry_msgs.msg import TransformStamped
     from rclpy.node import Node
     from sensor_msgs.msg import CameraInfo, Image
     from tf2_msgs.msg import TFMessage
@@ -177,6 +176,7 @@ def main():
     tracker = Tracker()
     state = {}
     publisher = node.create_publisher(TFMessage, 'cube_poses', 10)
+    remembered = node.create_publisher(TFMessage, 'cube_poses_remembered', 10)
 
     def on_truth(msg):              # only the camera's pose: its calibration
         for t in msg.transforms:
@@ -197,16 +197,13 @@ def main():
         cubes = tracker.update(find_cubes(
             bridge.imgmsg_to_cv2(msg, 'rgb8'), bridge.imgmsg_to_cv2(depth, '32FC1'),
             state['k'], *state['camera']))
-        transforms = []
-        for cube in cubes:
-            t = TransformStamped()
-            t.header.stamp, t.header.frame_id = msg.header.stamp, 'panda_link0'
-            t.child_frame_id = cube.name
-            place, turn = t.transform.translation, t.transform.rotation
-            place.x, place.y, place.z = cube.x, cube.y, cube.z
-            turn.z, turn.w = math.sin(cube.yaw / 2), math.cos(cube.yaw / 2)
-            transforms.append(t)
-        publisher.publish(TFMessage(transforms=transforms))
+        shown = {cube.name for cube in cubes}
+        out_of_sight = [c for c in tracker.cubes.values() if c.name not in shown]
+        publisher.publish(TFMessage(transforms=[as_transform(c, msg.header.stamp) for c in cubes]))
+        # Known but not seen now (covered, or half covered by a cube across two): for planning
+        # around them, not as a fresh sighting.
+        remembered.publish(TFMessage(
+            transforms=[as_transform(c, msg.header.stamp) for c in out_of_sight]))
 
     def on_moved(msg):
         for t in msg.transforms:
@@ -223,6 +220,16 @@ def main():
     node.create_subscription(Image, 'camera/depth', lambda m: state.__setitem__('depth', m), 2)
     node.create_subscription(Image, 'camera/rgb', on_rgb, 2)
     rclpy.spin(node)
+
+
+def as_transform(cube, stamp):
+    from geometry_msgs.msg import TransformStamped
+    t = TransformStamped()
+    t.header.stamp, t.header.frame_id, t.child_frame_id = stamp, 'panda_link0', cube.name
+    place, turn = t.transform.translation, t.transform.rotation
+    place.x, place.y, place.z = cube.x, cube.y, cube.z
+    turn.z, turn.w = math.sin(cube.yaw / 2), math.cos(cube.yaw / 2)
+    return t
 
 
 def rotation_matrix(x, y, z, w):

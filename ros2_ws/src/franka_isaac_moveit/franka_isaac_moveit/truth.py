@@ -31,17 +31,21 @@ class Pose:
 class Truth:
     """Keeps the latest pose of every frame published on `topic`, and when it came."""
 
-    def __init__(self, node: Node, topic=TOPIC):
+    def __init__(self, node: Node, topic=TOPIC, also=None):
+        """Keep the poses on `topic`, and on `also` without counting those as fresh."""
         self._node = node
         self._poses = {}
         self._when = {}
         node.create_subscription(TFMessage, topic, self._on_message, 10)
+        if also:
+            node.create_subscription(TFMessage, also, lambda m: self._on_message(m, False), 10)
 
-    def _on_message(self, msg):
+    def _on_message(self, msg, fresh=True):
         for t in msg.transforms:
             if t.header.frame_id == BASE:
                 self._poses[t.child_frame_id] = to_pose(t.transform)
-                self._when[t.child_frame_id] = time.monotonic()
+                if fresh:
+                    self._when[t.child_frame_id] = time.monotonic()
 
     def wait_since(self, frames, since, timeout_s=10.0):
         """Wait until each of `frames` came again after `since` (monotonic); return the rest."""

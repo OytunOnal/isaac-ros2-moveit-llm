@@ -94,6 +94,9 @@ class Tracker:
                         known[0].seen = True
                         shown.append(known[0])
                     continue
+                if any(abs(c.z - z) < CUBE_SIZE / 2 and math.hypot(c.x - s.x, c.y - s.y)
+                       < CUBE_SIZE for c in self.cubes.values()):
+                    continue                            # it rests on known cubes, across two say
                 below.name = self._new_name(UNKNOWN)
                 self.cubes[below.name] = below
                 shown.append(below)

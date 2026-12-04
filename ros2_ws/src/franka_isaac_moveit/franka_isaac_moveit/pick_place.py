@@ -107,11 +107,18 @@ class PickPlace:
         self.steps = None
 
     def sync_scene(self):
-        """Give MoveIt the table and every cube where the robot believes they are."""
+        """
+        Give MoveIt the table and every cube where the robot believes they are; count them.
+
+        It once took only names ending in _cube, and after the cubes were renamed red_1... MoveIt
+        planned without any of them as obstacles, unnoticed: the count goes into the record.
+        """
         self.arm.add_table()
-        for frame in self.seen.frames():
-            if frame.endswith('_cube'):
-                self.arm.add_cube(frame, self.seen.pose(frame), CUBE_SIZE)
+        cubes = {f: p for f, p in self.seen.poses().items()
+                 if f != CAMERA_FRAME and not f.startswith('panda')}
+        for frame, pose in cubes.items():
+            self.arm.add_cube(frame, pose, CUBE_SIZE)
+        return len(cubes)
 
     def report_moved(self, name, pose):
         """Tell cube_finder where the robot put cube `name`, so it keeps the name there."""
@@ -157,10 +164,10 @@ class PickPlace:
         if not self.camera:
             return name
         seen = self.seen.pose(name)
-        cubes = [f for f in self.truth.frames() if f != CAMERA_FRAME and not f.startswith('panda')]
-        return min(cubes, key=lambda f: math.dist(
-            (seen.x, seen.y, seen.z), (self.truth.pose(f).x, self.truth.pose(f).y,
-                                       self.truth.pose(f).z)))
+        cubes = {f: p for f, p in self.truth.poses().items()
+                 if f != CAMERA_FRAME and not f.startswith('panda')}
+        return min(cubes, key=lambda f: math.dist((seen.x, seen.y, seen.z),
+                                                  (cubes[f].x, cubes[f].y, cubes[f].z)))
 
     def run(self, task: Task):
         """Run one task through its behaviour tree (task_tree.py), then judge it in Isaac."""
@@ -240,7 +247,7 @@ class Moves:
                 self.truth.pose(t).x, self.truth.pose(t).y) * 1000, 1)
                 for n, t in zip(needed, [self.truth_cube] + self.truth_bases)}
         self.bases_before = [self.truth.pose(t) for t in self.truth_bases]
-        self.task.sync_scene()
+        facts['scene_cubes'] = self.task.sync_scene()
         if self.bases:                          # centred on them, on the highest
             bases = [self.seen.pose(b) for b in self.bases]
             self.x = sum(b.x for b in bases) / len(bases)
@@ -404,7 +411,9 @@ def main():
     rclpy.init()
     io = Node('pick_place_io')
     truth = Truth(io)
-    seen = Truth(io, 'cube_poses') if args.source == 'camera' else None
+    seen = None
+    if args.source == 'camera':
+        seen = Truth(io, 'cube_poses', also='cube_poses_remembered')
     until = args.until if args.until != NONE else ''
     task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), truth, until, seen)
     jobs = load_tasks(args)
