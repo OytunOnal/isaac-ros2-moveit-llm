@@ -20,80 +20,141 @@ import cv2
 import numpy as np
 
 CUBE_SIZE = 0.05            # m, as in isaac/setup_scene.py
-TOP_FACE_DEPTH = 0.004      # m: pixels this close to the nearest one belong to the top face
+TABLE_TOP = -0.0014         # m in panda_link0, as in arm.py
+TOP_FACE_DEPTH = 0.004      # m: pixels this close to a patch's nearest one are on its level
+LEVEL_TOLERANCE = 0.006     # m: a top face must lie this close to a whole number of cubes up
 MIN_TOP_PIXELS = 200        # a whole top face is about 900 pixels; fewer means partly hidden
 MIN_COLOUR_PIXELS = 100     # of a cube's hue, sides included
+FACE_AREA = (0.6, 1.4)      # a face found must be this share of a whole face's pixels
+WORKSPACE = ((0.2, 0.8), (-0.4, 0.4))   # m, x and y in panda_link0: the table in front of the arm
 # Frames looked at per second (wall clock). Every frame, some 20 a second, took two to three CPU
 # cores and slowed Isaac; pick_place only needs fresh poses when it looks, once a task.
 RATE_HZ = 2.0
-NEAR_PIXELS = 61            # side of the square round the coloured patch to look in: two cubes
+NEAR_PIXELS = 61            # side of the square round a coloured patch to look in: two cubes
 SATURATION, VALUE = 100, 60  # the table and the robot are grey: low saturation
 HUES = {                    # OpenCV hue, 0-179
-    'red_cube': [(0, 10), (170, 179)],
-    'green_cube': [(40, 85)],
-    'blue_cube': [(95, 130)],
+    'red': [(0, 10), (170, 179)],
+    'green': [(40, 85)],
+    'blue': [(95, 130)],
 }
 
 
 @dataclass
 class Seen:
+    colour: str
     x: float
     y: float
-    z: float
+    z: float                # the cube's centre
     yaw: float              # rad, folded within 45 degrees: a cube looks the same every 90
     pixels: int             # top-face pixels found
+    level: int              # 0 on the table, n on n cubes: there are n cubes hidden below
 
 
 def find_cubes(rgb, depth, intrinsics, camera_rotation, camera_position):
     """
-    Return {cube name: Seen} for every cube whose top face shows.
+    Return every cube whose top face shows, as a list of Seen; cubes of a colour are not told apart.
 
     `rgb` is HxWx3 uint8, `depth` HxW float metres along the view axis, `intrinsics` the 3x3 K;
     the camera's rotation and position are its optical frame (z forward, y down) in panda_link0.
+
+    Each patch of a cube colour gives a level, its nearest pixel's depth; the top faces are what
+    lies on that level round the patch, whatever its colour (glare washes a top face white), but
+    not another cube colour. Cubes of one colour side by side make one face of k cubes' area,
+    split in k by k-means.
     """
+    camera = (intrinsics, camera_rotation, camera_position)
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     coloured = (hsv[..., 1] >= SATURATION) & (hsv[..., 2] >= VALUE) & np.isfinite(depth)
-    found = {}
-    for name, ranges in HUES.items():
-        hue = np.zeros(depth.shape, bool)
-        for low, high in ranges:
-            hue |= (hsv[..., 0] >= low) & (hsv[..., 0] <= high)
-        # The cube is the largest patch of its hue: the robot carries small blue and green lights,
-        # nearer the camera than any cube, which took the top face's place before.
-        mask = largest_region(coloured & hue)
-        if mask.sum() < MIN_COLOUR_PIXELS:
-            continue
-        # The top face is what lies level with the patch's nearest pixel, whatever its colour:
-        # under the lamp a top face shows almost white (glare), and only the sides keep the hue.
-        near = cv2.dilate(mask.astype(np.uint8), np.ones((NEAR_PIXELS,) * 2, np.uint8)) > 0
-        top = largest_region(near & (np.abs(depth - depth[mask].min()) <= TOP_FACE_DEPTH))
-        if top.sum() < MIN_TOP_PIXELS:
-            continue
-        found[name] = locate(top, depth, intrinsics, camera_rotation, camera_position)
-    return found
+    masks = {colour: coloured & hue_mask(hsv, ranges) for colour, ranges in HUES.items()}
+    found = []
+    for colour, mask in masks.items():
+        others = np.logical_or.reduce([m for c, m in masks.items() if c != colour])
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), 8)
+        for patch_label in range(1, count):
+            if stats[patch_label, cv2.CC_STAT_AREA] < MIN_COLOUR_PIXELS:
+                continue
+            patch = labels == patch_label
+            level_depth = float(depth[patch].min())
+            near = cv2.dilate(patch.astype(np.uint8), np.ones((NEAR_PIXELS,) * 2, np.uint8)) > 0
+            level = near & (np.abs(depth - level_depth) <= TOP_FACE_DEPTH) & ~others
+            for face in regions(level, MIN_TOP_PIXELS):
+                found += [cube for cube in faces_to_cubes(face, level_depth, colour, depth, camera)
+                          if cube is not None]
+    return merge_repeats(found)
 
 
-def largest_region(mask):
+def hue_mask(hsv, ranges):
+    mask = np.zeros(hsv.shape[:2], bool)
+    for low, high in ranges:
+        mask |= (hsv[..., 0] >= low) & (hsv[..., 0] <= high)
+    return mask
+
+
+def regions(mask, min_pixels):
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), 8)
-    if count <= 1:
-        return np.zeros_like(mask)
-    biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    return labels == biggest
+    return [labels == i for i in range(1, count) if stats[i, cv2.CC_STAT_AREA] >= min_pixels]
 
 
-def locate(top, depth, intrinsics, rotation, position):
-    """Turn a top face's pixels into the cube's centre and yaw in panda_link0."""
+def faces_to_cubes(face, face_depth, colour, depth, camera):
+    """Split a level region into as many cube faces as its area holds, and locate each."""
+    whole_face = (CUBE_SIZE * camera[0][0, 0] / face_depth) ** 2     # pixels of one top face
+    count = max(1, round(face.sum() / whole_face))
+    if count == 1:
+        parts = [face]
+    else:
+        vs, us = np.nonzero(face)
+        points = np.column_stack([us, vs]).astype(np.float32)
+        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.1)
+        _, labels, _ = cv2.kmeans(points, count, None, criteria, 5, cv2.KMEANS_PP_CENTERS)
+        parts = []
+        for k in range(count):
+            part = np.zeros_like(face)
+            part[vs[labels.ravel() == k], us[labels.ravel() == k]] = True
+            parts.append(part)
+    cubes = []
+    for part in parts:
+        if not FACE_AREA[0] <= part.sum() / whole_face <= FACE_AREA[1]:
+            cubes.append(None)
+            continue
+        cubes.append(locate(part, colour, depth, *camera))
+    return cubes
+
+
+def locate(top, colour, depth, intrinsics, rotation, position):
+    """
+    Turn a top face's pixels into the cube's centre, yaw and level in panda_link0.
+
+    Return None if the face is not where a cube's top can be: off the table in front of the arm,
+    or not a whole number of cubes up (a light on the robot, say).
+    """
     vs, us = np.nonzero(top)
     us, vs = us + 0.5, vs + 0.5         # pixel centres: by index alone, cubes came out 0.9 mm off
     z = float(np.median(depth[top]))
     fx, fy, cx, cy = intrinsics[0, 0], intrinsics[1, 1], intrinsics[0, 2], intrinsics[1, 2]
     in_camera = np.array([(us.mean() - cx) * z / fx, (vs.mean() - cy) * z / fy, z])
-    centre = rotation @ in_camera + position - np.array([0.0, 0.0, CUBE_SIZE / 2])
+    top_centre = rotation @ in_camera + position
+    cubes_up = (top_centre[2] - TABLE_TOP) / CUBE_SIZE
+    (x_low, x_high), (y_low, y_high) = WORKSPACE
+    if (abs(cubes_up - round(cubes_up)) * CUBE_SIZE > LEVEL_TOLERANCE or round(cubes_up) < 1
+            or not (x_low <= top_centre[0] <= x_high and y_low <= top_centre[1] <= y_high)):
+        return None
     corners = cv2.boxPoints(cv2.minAreaRect(np.column_stack([us, vs]).astype(np.float32)))
     edge = rotation @ np.array([*(corners[1] - corners[0]), 0.0])   # one side, in panda_link0
     yaw = math.atan2(edge[1], edge[0])
     quarter = math.pi / 2
-    return Seen(*centre, yaw - quarter * round(yaw / quarter), int(top.sum()))
+    x, y, top_z = top_centre
+    return Seen(colour, x, y, top_z - CUBE_SIZE / 2, yaw - quarter * round(yaw / quarter),
+                int(top.sum()), round(cubes_up) - 1)
+
+
+def merge_repeats(cubes):
+    """One cube found from two patches (its sides apart, say) counts once: keep the fuller face."""
+    kept = []
+    for cube in sorted(cubes, key=lambda c: -c.pixels):
+        if all(c.colour != cube.colour or math.hypot(c.x - cube.x, c.y - cube.y) > CUBE_SIZE / 2
+               or abs(c.z - cube.z) > CUBE_SIZE / 2 for c in kept):
+            kept.append(cube)
+    return kept
 
 
 def main():

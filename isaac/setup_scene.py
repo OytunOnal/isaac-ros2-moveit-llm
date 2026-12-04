@@ -6,6 +6,7 @@ which creates /Franka on a low table and /ActionGraph. Safe to run again; it put
 
     python isaacsim_send.py --file isaac/setup_scene.py
     python isaacsim_send.py --file isaac/setup_scene.py --arg fit_table=no   (leave the table as loaded)
+    python isaacsim_send.py --file isaac/setup_scene.py --arg layout=grid9   (see LAYOUTS)
 
 It does nine things:
   1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's joint
@@ -49,11 +50,35 @@ ARM_LINKS = ['panda_link7', 'panda_hand', 'panda_leftfinger', 'panda_rightfinger
 CUBE_SIZE = 0.05     # m; the Franka gripper opens to 0.08
 CUBE_MASS = 0.1      # kg, a small wooden block
 FRICTION = 1.0       # rubber-like fingertips on wood; combined with "max", so the cube's value wins
-# name: (x, y) in panda_link0, colour. 0.4-0.6 m in front of the base, inside comfortable reach.
-CUBE_LAYOUT = {
-    'red_cube': ((0.45, -0.15), (0.85, 0.15, 0.12)),
-    'blue_cube': ((0.55, 0.05), (0.15, 0.3, 0.85)),
-    'green_cube': ((0.45, 0.25), (0.15, 0.7, 0.25)),
+COLOURS = {'red': (0.85, 0.15, 0.12), 'blue': (0.15, 0.3, 0.85), 'green': (0.15, 0.7, 0.25)}
+GAP = 0.002          # m between cubes set side by side: they touch with placing errors of ~1.5 mm
+
+
+def _row(colour, x, y, count, step=CUBE_SIZE + GAP):
+    """`count` cubes of one colour side by side along x, starting at (x, y)."""
+    return {f'{colour}_{i + 1}': (colour, x + i * step, y, 0) for i in range(count)}
+
+
+# Starting layouts: name -> (colour, x, y, level), x and y in panda_link0, level 0 on the table and
+# n on n cubes. All lie 0.3-0.7 m in front of the base, in reach and in the camera's view.
+LAYOUTS = {
+    # The three cubes of eval/pick_place.yaml.
+    'classic': {'red_cube': ('red', 0.45, -0.15, 0), 'blue_cube': ('blue', 0.55, 0.05, 0),
+                'green_cube': ('green', 0.45, 0.25, 0)},
+    # Nine, three of each colour, 0.15 m apart, no colour next to itself.
+    'grid9': {f'{colour}_{n}': (colour, x, y, 0) for (colour, n), (x, y) in zip(
+        [('red', 1), ('blue', 1), ('green', 1), ('green', 2), ('red', 2), ('blue', 2),
+         ('blue', 3), ('green', 3), ('red', 3)],
+        [(x, y) for x in (0.35, 0.50, 0.65) for y in (-0.20, 0.0, 0.20)])},
+    # Same colours touching, in rows of three.
+    'rows': {**_row('red', 0.40, -0.18, 3), **_row('blue', 0.40, 0.0, 3),
+             **_row('green', 0.40, 0.18, 3)},
+    # A tower of three colours, a tower of two reds, the rest spread out.
+    'towers': {'red_1': ('red', 0.40, -0.15, 0), 'blue_1': ('blue', 0.40, -0.15, 1),
+               'green_1': ('green', 0.40, -0.15, 2), 'red_2': ('red', 0.55, 0.10, 0),
+               'red_3': ('red', 0.55, 0.10, 1), 'blue_2': ('blue', 0.60, -0.15, 0),
+               'blue_3': ('blue', 0.35, 0.20, 0), 'green_2': ('green', 0.45, 0.05, 0),
+               'green_3': ('green', 0.65, 0.25, 0)},
 }
 DROP_HEIGHT = 0.005  # m above the table, so a cube settles onto it instead of starting inside it
 LEFT, RIGHT = 'panda_finger_joint1', 'panda_finger_joint2'
@@ -199,17 +224,18 @@ def cube_material(stage):
     return material
 
 
-def place_cubes(stage):
+def place_cubes(stage, layout):
     stage.RemovePrim(CUBES)
     UsdGeom.Xform.Define(stage, CUBES)
     material = cube_material(stage)
     to_world = base_to_world(stage)
     turn = Gf.Quatf(to_world.ExtractRotationQuat())     # cube sides square to the robot
-    for name, ((x, y), colour) in CUBE_LAYOUT.items():
+    for name, (colour, x, y, level) in layout.items():
         cube = UsdGeom.Cube.Define(stage, f'{CUBES}/{name}')
         cube.GetSizeAttr().Set(CUBE_SIZE)
-        cube.GetDisplayColorAttr().Set([Gf.Vec3f(*colour)])
-        cube.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(x, y, CUBE_SIZE / 2 + DROP_HEIGHT)))
+        cube.GetDisplayColorAttr().Set([Gf.Vec3f(*COLOURS[colour])])
+        z = (level + 0.5) * CUBE_SIZE + (level + 1) * DROP_HEIGHT     # each settles on the one below
+        cube.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(x, y, z)))
         cube.AddOrientOp().Set(turn)
         prim = cube.GetPrim()
         UsdPhysics.CollisionAPI.Apply(prim)
@@ -217,7 +243,7 @@ def place_cubes(stage):
         UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(CUBE_MASS)
         UsdShade.MaterialBindingAPI.Apply(prim).Bind(
             material, UsdShade.Tokens.weakerThanDescendants, 'physics')
-    return list(CUBE_LAYOUT)
+    return list(layout)
 
 
 def add_camera(stage):
@@ -302,6 +328,10 @@ stage = omni.usd.get_context().get_stage()
 # views that the graph's articulation controllers use ("simulationView was invalidated").
 timeline = omni.timeline.get_timeline_interface()
 timeline.stop()
+# Stop puts the bodies back where the last Play found them a frame later, so editing at once had
+# the new layout's cubes overwritten by the old ones, which have the same names.
+for _ in range(SETTLE_FRAMES):
+    await omni.kit.app.get_app().next_update_async()
 count = compensate_gravity(stage)
 fit_link_inertia(stage)
 if 'fit_table' not in dir() or str(fit_table) != 'no':      # noqa: F821  (an --arg)
@@ -309,7 +339,8 @@ if 'fit_table' not in dir() or str(fit_table) != 'no':      # noqa: F821  (an --
 if stage.GetPrimAtPath(f'{ROBOT}/panda_hand/{RIGHT}').HasAPI(PhysxSchema.PhysxMimicJointAPI, 'rotX'):
     drive_fingers_one_by_one(stage)
 mirror_finger_targets()
-cubes = place_cubes(stage)
+layout_name = str(layout) if 'layout' in dir() else 'classic'     # noqa: F821  (an --arg)
+cubes = place_cubes(stage, LAYOUTS[layout_name])
 add_camera(stage)
 publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for name in cubes]
               + [CAMERA])
