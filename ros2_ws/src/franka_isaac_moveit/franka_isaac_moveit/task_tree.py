@@ -10,7 +10,7 @@ One pick-and-place task as a behaviour tree (py_trees).
     └── → recover               only if a step above failed
         ├── ? put down if held
         │   ├── not held?
-        │   └── put down
+        │   └── put down        where it was picked from
         ├── let go
         └── to ready
 

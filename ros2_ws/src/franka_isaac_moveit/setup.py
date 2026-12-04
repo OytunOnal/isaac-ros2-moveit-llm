@@ -24,6 +24,7 @@ setup(
         'console_scripts': [
             'check_kinematics = franka_isaac_moveit.check_kinematics:main',
             'cube_finder = franka_isaac_moveit.cube_finder:main',
+            'cubes = franka_isaac_moveit.cubes:main',
             'pick_place = franka_isaac_moveit.pick_place:main',
         ],
     },

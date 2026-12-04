@@ -135,11 +135,6 @@ class PickPlace:
         finger = self.arm.finger_position()
         return HOLDING[0] <= finger <= HOLDING[1], round(finger * 1000, 1)
 
-    def lower_held_cube(self, yaw):
-        hand = self.arm.hand_pose().position
-        return self.arm.move_hand(hand.x, hand.y, TABLE_TOP + RELEASE + TIP_CLEARANCE + FINGERTIP,
-                                  yaw, linear=True)
-
     def snapshot(self, name):
         """Where the cube and the hand truly are (Isaac), in mm, for every step record."""
         hand = self.truth.pose(HAND_FRAME)
@@ -334,7 +329,17 @@ class Moves:
         return not held, {'finger_mm': finger_mm}
 
     def put_down(self):
-        return self.task.lower_held_cube(self.pick_yaw if self.pick_yaw is not None else 0.0)
+        """
+        Put the held cube back where it was picked from: free a moment ago, and within reach.
+
+        It used to go straight down to the table from wherever the hand was; right after a lift
+        that was onto the tower the cube had come off, which the controller aborted after
+        pushing the cube off the tower.
+        """
+        self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH, self.pick_yaw,
+                           then_down_to=self.grip_z)
+        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z, self.pick_yaw,
+                                  linear=True)
 
     def let_go(self):
         facts = self.arm.open_fingers()
