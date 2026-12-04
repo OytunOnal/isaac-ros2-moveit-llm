@@ -21,20 +21,30 @@ OLD_FRAMES = {
     'glare': {'red': (0.549, 0.100), 'blue': (0.299, -0.200), 'green': (0.650, 0.200)},
 }
 # isaac/setup_scene.py layouts, saved with Isaac's true poses: nine cubes spread out, in rows of
-# one colour touching, and in towers (only the top of each shows).
-LAYOUTS = ['grid9', 'rows', 'towers']
+# one colour touching, in towers (only the top of each shows), and turned by up to 45 degrees.
+LAYOUTS = ['grid9', 'rows', 'towers', 'turned']
 
 
 def visible(frame):
-    """Return [(colour, x, y, z, level)] of the cubes the camera should see in `frame`."""
+    """Return [(colour, x, y, z, level, yaw)] of the cubes the camera should see in `frame`."""
     if frame in OLD_FRAMES:
-        return [(c, x, y, RESTING_Z, 0) for c, (x, y) in OLD_FRAMES[frame].items()]
+        return [(c, x, y, RESTING_Z, 0, 0.0) for c, (x, y) in OLD_FRAMES[frame].items()]
     truth = json.loads((DATA / f'{frame}_truth.json').read_text())
-    cubes = [(name.split('_')[0], *pose[:3]) for name, pose in truth.items() if '_' in name
-             and name.split('_')[0] in ('red', 'green', 'blue')]
+    cubes = [(name.split('_')[0], *pose[:3], yaw(*pose[3:])) for name, pose in truth.items()
+             if '_' in name and name.split('_')[0] in ('red', 'green', 'blue')]
     tops = [c for c in cubes if not any(math.hypot(o[1] - c[1], o[2] - c[2]) < CUBE_SIZE / 2
                                         and o[3] > c[3] + CUBE_SIZE / 2 for o in cubes)]
-    return [(c, x, y, z, round((z - RESTING_Z) / CUBE_SIZE)) for c, x, y, z in tops]
+    return [(c, x, y, z, round((z - RESTING_Z) / CUBE_SIZE), w) for c, x, y, z, w in tops]
+
+
+def yaw(qx, qy, qz, qw):
+    return math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+
+
+def yaw_gap(a, b):
+    """Angle between two cube yaws, a cube looking the same every 90 degrees."""
+    gap = (a - b) % (math.pi / 2)
+    return min(gap, math.pi / 2 - gap)
 
 
 @pytest.mark.parametrize('frame', list(OLD_FRAMES) + LAYOUTS)
@@ -44,10 +54,10 @@ def test_every_visible_cube_within_a_millimetre_and_a_half(frame):
     found = find_cubes(rgb, depth, INTRINSICS, CAMERA_ROTATION, CAMERA_POSITION)
     expected = visible(frame)
     assert len(found) == len(expected), [(c.colour, round(c.x, 3), round(c.y, 3)) for c in found]
-    for colour, x, y, z, level in expected:
+    for colour, x, y, z, level, true_yaw in expected:
         cube = min((c for c in found if c.colour == colour),
                    key=lambda c: math.hypot(c.x - x, c.y - y))
         assert math.hypot(cube.x - x, cube.y - y) < 0.0015, (colour, x, y)
         assert abs(cube.z - z) < 0.001, (colour, x, y)
         assert cube.level == level, (colour, x, y)
-        assert abs(cube.yaw) < math.radians(2), (colour, x, y)
+        assert yaw_gap(cube.yaw, true_yaw) < math.radians(2), (colour, x, y)

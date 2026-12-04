@@ -59,8 +59,8 @@ def _row(colour, x, y, count, step=CUBE_SIZE + GAP):
     return {f'{colour}_{i + 1}': (colour, x + i * step, y, 0) for i in range(count)}
 
 
-# Starting layouts: name -> (colour, x, y, level), x and y in panda_link0, level 0 on the table and
-# n on n cubes. All lie 0.3-0.7 m in front of the base, in reach and in the camera's view.
+# Starting layouts: name -> (colour, x, y, level[, yaw in degrees]), x and y in panda_link0, level 0
+# on the table and n on n cubes. All lie 0.3-0.7 m in front of the base, in reach and in view.
 LAYOUTS = {
     # The three cubes of eval/pick_place.yaml.
     'classic': {'red_1': ('red', 0.45, -0.15, 0), 'blue_1': ('blue', 0.55, 0.05, 0),
@@ -76,6 +76,15 @@ LAYOUTS = {
     # The rows turned: same colours touching along y, so a gripping hand must turn 90 degrees.
     'columns': {f'{colour}_{i + 1}': (colour, x, -0.06 + i * (CUBE_SIZE + GAP), 0)
                 for colour, x in (('red', 0.38), ('blue', 0.52), ('green', 0.66)) for i in range(3)},
+    # grid9 with every cube turned, by fixed angles up to 45 degrees, and blue_2 80 mm beside red_2
+    # (along y): turned neighbours reach further than square ones.
+    'turned': {name: (colour, x, 0.08 if name == 'blue_2' else y, 0, yaw)
+               for (name, (colour, x, y, _)), yaw in zip(
+                   {f'{c}_{n}': (c, x, y, 0) for (c, n), (x, y) in zip(
+                       [('red', 1), ('blue', 1), ('green', 1), ('green', 2), ('red', 2),
+                        ('blue', 2), ('blue', 3), ('green', 3), ('red', 3)],
+                       [(x, y) for x in (0.35, 0.50, 0.65) for y in (-0.20, 0.0, 0.20)])}.items(),
+                   (12, 37, 5, 44, 23, 30, 18, 41, 8))},
     # A tower of three colours, a tower of two reds, the rest spread out.
     'towers': {'red_1': ('red', 0.40, -0.15, 0), 'blue_1': ('blue', 0.40, -0.15, 1),
                'green_1': ('green', 0.40, -0.15, 2), 'red_2': ('red', 0.55, 0.10, 0),
@@ -233,13 +242,14 @@ def place_cubes(stage, layout):
     material = cube_material(stage)
     to_world = base_to_world(stage)
     turn = Gf.Quatf(to_world.ExtractRotationQuat())     # cube sides square to the robot
-    for name, (colour, x, y, level) in layout.items():
+    for name, (colour, x, y, level, *yaw) in layout.items():
         cube = UsdGeom.Cube.Define(stage, f'{CUBES}/{name}')
         cube.GetSizeAttr().Set(CUBE_SIZE)
         cube.GetDisplayColorAttr().Set([Gf.Vec3f(*COLOURS[colour])])
         z = (level + 0.5) * CUBE_SIZE + (level + 1) * DROP_HEIGHT     # each settles on the one below
         cube.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(x, y, z)))
-        cube.AddOrientOp().Set(turn)
+        cube.AddOrientOp().Set(turn * Gf.Quatf(Gf.Rotation(Gf.Vec3d(0, 0, 1),
+                                                         yaw[0] if yaw else 0.0).GetQuat()))
         prim = cube.GetPrim()
         UsdPhysics.CollisionAPI.Apply(prim)
         UsdPhysics.RigidBodyAPI.Apply(prim)

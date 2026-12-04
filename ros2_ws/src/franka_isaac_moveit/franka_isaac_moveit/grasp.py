@@ -19,9 +19,9 @@ def free_yaws(x, y, yaw, fingertip_z, others):
     """
     Return the hand yaws, `yaw` and `yaw` + 90 degrees, whose fingers miss every cube in `others`.
 
-    The fingers come down to `fingertip_z` around a cube at (x, y); `others` have x, y and z (a
-    cube's centre). A cube whose top is below the fingertips is never in the way. The preferred
-    yaw, `yaw`, comes first; an empty list means the cube is boxed in on both axes.
+    The fingers come down to `fingertip_z` around a cube at (x, y); `others` have x, y, z (a
+    cube's centre) and yaw. A cube whose top is below the fingertips is never in the way. The
+    preferred yaw, `yaw`, comes first; an empty list means the cube is boxed in on both axes.
     """
     first = fold(yaw)
     turned = first + (math.pi / 2 if first <= 0 else -math.pi / 2)  # the other way, near zero
@@ -38,8 +38,16 @@ def in_the_way(cube, x, y, along, across, fingertip_z):
     if cube.z + CUBE_SIZE / 2 <= fingertip_z:
         return False
     dx, dy = cube.x - x, cube.y - y
-    return (abs(dx * across[0] + dy * across[1]) < CUBE_SIZE / 2 + FINGER_HALF_WIDTH + MARGIN
-            and abs(dx * along[0] + dy * along[1]) < FINGER_OUTER + CUBE_SIZE / 2 + MARGIN)
+    return (abs(dx * across[0] + dy * across[1]) - reach(cube.yaw, across)
+            < FINGER_HALF_WIDTH + MARGIN
+            and abs(dx * along[0] + dy * along[1]) - reach(cube.yaw, along)
+            < FINGER_OUTER + MARGIN)
+
+
+def reach(yaw, direction):
+    """How far a cube turned by `yaw` reaches from its centre along `direction`: 25-35 mm."""
+    angle = yaw - math.atan2(direction[1], direction[0])
+    return CUBE_SIZE / 2 * (abs(math.cos(angle)) + abs(math.sin(angle)))
 
 
 def fold(yaw):
