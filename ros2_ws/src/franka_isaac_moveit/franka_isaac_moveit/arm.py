@@ -2,8 +2,9 @@
 The Franka as pick_place uses it.
 
 Move the hand, open and close the fingers, and keep MoveIt's planning scene in step with the table
-and the cubes. The hand always points straight down. Positions are for panda_hand, in panda_link0.
-Free moves use OMPL; moves marked linear are the short vertical ones to a cube and away from it.
+and the cubes. The hand points straight down, but to grip a tilted cube, when it comes in square to
+the cube (tilted.py). Positions are for panda_hand, in panda_link0. Free moves use OMPL; moves
+marked linear are the short straight ones to a cube and away from it.
 
 The arm has seven joints, so one hand pose has many arm postures. A free move aims at the posture
 inverse kinematics finds nearest to "ready" (the arm upright, the elbow up), not wherever OMPL ends
@@ -21,6 +22,7 @@ import random
 from types import SimpleNamespace
 
 from control_msgs.action import ParallelGripperCommand
+from franka_isaac_moveit.tilted import quaternion
 from geometry_msgs.msg import Pose, PoseStamped
 from moveit.core.robot_state import RobotState, robotStateToRobotStateMsg
 from moveit.core.robot_trajectory import RobotTrajectory
@@ -113,27 +115,41 @@ class Arm:
         that height can be planned: near the robot's base, from the posture nearest "ready", it
         could not. Return what happened, for the task's step record (see execute).
         """
-        goal = hand_down(x, y, z, yaw)
+        below = hand_down(x, y, then_down_to, yaw) if then_down_to is not None else None
+        facts = self.move_pose(hand_down(x, y, z, yaw), linear=linear, then_line_to=below)
+        return {**facts, 'yaw_deg': round(math.degrees(yaw), 1)}
+
+    def move_pose(self, goal, linear=False, then_line_to=None, line=(0.0, 0.0, 1.0),
+                  avoid_collisions=False):
+        """
+        Move the hand to `goal` (a PoseStamped), turned any way; raise if it cannot.
+
+        A linear move goes along `line` (a unit vector: straight up or down for a hand pointing
+        down, along a tilted cube's axis to grip it). With `then_line_to`, a free move picks a
+        posture from which a straight line to that pose can be planned. With `avoid_collisions`,
+        a straight line that would touch anything in MoveIt's scene is not planned.
+        """
+        p = goal.pose.position
         tried = 0
         if linear:
-            plan, planner = self.plan_vertical(goal)
-        elif then_down_to is not None:
-            posture, tried = self.posture_above(goal, hand_down(x, y, then_down_to, yaw))
+            plan, planner = self.plan_line(goal, avoid_collisions)
+        elif then_line_to is not None:
+            posture, tried = self.posture_above(goal, then_line_to, avoid_collisions)
             plan, planner = self.plan_to(posture), ''
         else:
             plan, planner = self.plan_to(self.posture_for(goal)), ''
         if not plan:
-            kind = 'vertical path' if linear else 'path'
-            raise NoPlan(f'no {kind} to ({x:.3f}, {y:.3f}, {z:.3f})')
-        facts = {'planner': planner, 'path_off_mm': stray(plan.trajectory, x, y)} if linear else {}
+            kind = 'straight path' if linear else 'path'
+            raise NoPlan(f'no {kind} to ({p.x:.3f}, {p.y:.3f}, {p.z:.3f})')
+        facts = {'planner': planner,
+                 'path_off_mm': stray(plan.trajectory, (p.x, p.y, p.z), line)} if linear else {}
         facts['planned_s'] = round(plan.trajectory.duration, 1)
         facts['swing_rad'] = round(self.swing(end_joints(plan.trajectory)), 2)
         if tried:
             facts['postures_tried'] = tried
-        facts['yaw_deg'] = round(math.degrees(yaw), 1)
         if linear and facts['path_off_mm'] > MAX_STRAY_MM:
             raise NoPlan(f'planned {planner} path strays {facts["path_off_mm"]} mm from the '
-                         f'vertical line, more than {MAX_STRAY_MM}')
+                         f'straight line, more than {MAX_STRAY_MM}')
         goal_joints = end_joints(plan.trajectory)
         facts['limit_margin_rad'] = round(self.limit_margin(goal_joints), 2)
         return self.execute(plan.trajectory, goal_joints, goal.pose, facts)
@@ -143,20 +159,22 @@ class Arm:
         self.arm.set_goal_state(robot_state=posture)
         return self.arm.plan(single_plan_parameters=parameters) if parameters else self.arm.plan()
 
-    def plan_vertical(self, goal):
+    def plan_line(self, goal, avoid_collisions=False):
         """Plan a straight line to `goal`, or else a joint-space move to the nearest posture."""
         with self.scene.read_only() as scene:
             start = copy.copy(scene.current_state)
-        line = self.straight_line(start, goal)
+        line = self.straight_line(start, goal, avoid_collisions)
         if line is not None:
             return SimpleNamespace(trajectory=line), 'cartesian'
+        if avoid_collisions:            # a joint-space move would not keep to the checked line
+            return None, ''
         return self.plan_to(self.posture_for(goal, near_current=True), self.joint_space), 'PTP'
 
-    def straight_line(self, start, goal):
+    def straight_line(self, start, goal, avoid_collisions=False):
         """Return a timed straight-line trajectory from `start` to `goal`, or None."""
         request = GetCartesianPath.Request(
             group_name=ARM_GROUP, link_name=HAND, waypoints=[goal.pose], max_step=LINE_STEP_M,
-            revolute_jump_threshold=LINE_JUMP_RAD, avoid_collisions=False,
+            revolute_jump_threshold=LINE_JUMP_RAD, avoid_collisions=avoid_collisions,
             max_velocity_scaling_factor=LINE_SPEED, max_acceleration_scaling_factor=LINE_SPEED)
         request.header.frame_id = BASE
         request.start_state = robotStateToRobotStateMsg(start)
@@ -221,7 +239,7 @@ class Arm:
                 found.append((max(abs(a - b) for a, b in zip(joints, seed)), joints, state))
         return [state for _, _, state in sorted(found, key=lambda item: item[0])]
 
-    def posture_above(self, goal, below):
+    def posture_above(self, goal, below, avoid_collisions=False):
         """
         Return a posture at `goal` with a plannable straight line down to `below`, and tries.
 
@@ -232,11 +250,12 @@ class Arm:
         postures = sorted(self.postures_for(goal, READY),
                           key=lambda state: self.swing(state.get_joint_group_positions(ARM_GROUP)))
         for tried, posture in enumerate(postures, start=1):
-            if self.straight_line(posture, below) is not None:
+            if self.straight_line(posture, below, avoid_collisions) is not None:
                 return posture, tried
         p = goal.pose.position
+        clear = ' clear of the scene' if avoid_collisions else ''
         raise NoPlan(f'none of {len(postures)} arm postures at ({p.x:.3f}, {p.y:.3f}, '
-                     f'{p.z:.3f}) has a straight line down')
+                     f'{p.z:.3f}) has a straight line{clear} to the grip')
 
     def limit_margin(self, joints):
         """Return how close (rad) the nearest of these joint angles is to its limit."""
@@ -368,11 +387,15 @@ def end_joints(trajectory):
     return list(state.get_joint_group_positions(ARM_GROUP))
 
 
-def stray(trajectory, x, y):
-    """Return how far (mm) the planned hand path strays sideways from the vertical line at x, y."""
-    hands = (state.get_pose(HAND).position for state, _duration in trajectory)
-    off = (math.hypot(hand.x - x, hand.y - y) for hand in hands)
-    return round(max(off, default=0.0) * 1000, 1)
+def stray(trajectory, point, line):
+    """Return how far (mm) the planned hand path strays from the line along `line` at `point`."""
+    off = 0.0
+    for state, _duration in trajectory:
+        hand = state.get_pose(HAND).position
+        d = [hand.x - point[0], hand.y - point[1], hand.z - point[2]]
+        along = sum(a * b for a, b in zip(d, line))
+        off = max(off, math.sqrt(max(0.0, sum(v * v for v in d) - along * along)))
+    return round(off * 1000, 1)
 
 
 def wait(node, future, timeout_s=30.0):
@@ -386,6 +409,16 @@ def wait(node, future, timeout_s=30.0):
     if not future.done():
         raise RuntimeError('no answer from the controller')   # a failed task, not a crash
     return future.result()
+
+
+def hand_at(position, frame):
+    """Return the panda_hand pose at `position` turned by `frame` (3x3, columns its x, y, z)."""
+    goal = PoseStamped()
+    goal.header.frame_id = BASE
+    goal.pose.position.x, goal.pose.position.y, goal.pose.position.z = (float(v) for v in position)
+    o = goal.pose.orientation
+    o.x, o.y, o.z, o.w = quaternion(frame)
+    return goal
 
 
 def hand_down(x, y, z, yaw):

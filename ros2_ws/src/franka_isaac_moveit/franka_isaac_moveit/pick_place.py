@@ -19,10 +19,11 @@ import os
 import pathlib
 import time
 
-from franka_isaac_moveit.arm import Arm, NoPlan, TABLE_TOP
+from franka_isaac_moveit.arm import Arm, hand_at, NoPlan, TABLE_TOP
 from franka_isaac_moveit.grasp import fold, free_spot, free_yaws
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
+from franka_isaac_moveit.tilted import FLAT_DEG, grips, tilt_deg, up_axis
 from franka_isaac_moveit.truth import Pose, Truth
 from geometry_msgs.msg import TransformStamped
 from moveit.planning import MoveItPy
@@ -228,6 +229,7 @@ class Moves:
         self.bases_before = []      # where the cubes to stack on truly were at the start
         self.pick_yaw = self.place_yaw = None   # the hand's, chosen to miss the cubes nearby
         self.held_yaw = 0.0         # the cube's yaw in the hand
+        self.tilted = None          # a tilted cube's grip: (hand frame, grip, start, up axis)
         self.moved = None           # the cube last lifted off the one to pick
         self.looked = 0.0           # when the last look began, monotonic
         self.stopped = False        # a lift-off failed: uncovering gives up
@@ -334,6 +336,8 @@ class Moves:
 
     def approach(self):
         self.cube = self.seen.pose(self.name)
+        if tilt_deg(self.cube.turn) >= FLAT_DEG:
+            return self.approach_tilted()
         self.grip_z = self.cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE + FINGERTIP
         others = self.task.cube_poses(leave_out=[self.name])
         yaws = free_yaws(self.cube.x, self.cube.y, self.cube.yaw,
@@ -344,6 +348,35 @@ class Moves:
         self.pick_yaw, facts = self.first_that_plans(yaws, self.cube.x, self.cube.y, self.grip_z)
         self.held_yaw = fold(self.cube.yaw - self.pick_yaw)
         return {'grip_yaw_deg': round(math.degrees(self.pick_yaw)), **facts}
+
+    def approach_tilted(self):
+        """
+        Go to the start of the first grip of a tilted cube with a clear straight line in.
+
+        The hand comes in square to the cube, down its upmost axis (tilted.py). The cube leaves
+        MoveIt's scene first, as the fingers will surround it; the line in must miss everything
+        else there: the bin's walls and the cubes around it. Held so, the cube sits square in
+        the hand, and the hand pointing down again sets it flat.
+        """
+        a = up_axis(self.cube.turn)
+        centre = (self.cube.x, self.cube.y, self.cube.z)
+        self.arm.remove_object(self.name)
+        why = []
+        for number, (frame, grip, start) in enumerate(
+                grips(centre, self.cube.turn, FINGERTIP, TIP_CLEARANCE, APPROACH), start=1):
+            try:
+                facts = self.arm.move_pose(hand_at(start, frame), avoid_collisions=True,
+                                           then_line_to=hand_at(grip, frame))
+            except NoPlan as error:
+                why.append(f'grip {number}: {error}')
+                continue
+            self.tilted, self.held_yaw = (frame, grip, start, a), 0.0
+            facts = {'tilt_deg': round(tilt_deg(self.cube.turn), 1), 'grip': number, **facts}
+            if why:
+                facts['passed_over'] = why
+            return facts
+        self.arm.add_cube(self.name, self.cube, CUBE_SIZE)
+        raise NoPlan('; '.join(why))
 
     def first_that_plans(self, yaws, x, y, down_to):
         """
@@ -366,6 +399,9 @@ class Moves:
 
     def descend(self):
         self.arm.remove_object(self.name)       # the fingers are about to surround it
+        if self.tilted:
+            frame, grip, _, a = self.tilted
+            return self.arm.move_pose(hand_at(grip, frame), linear=True, line=a)
         return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z, self.pick_yaw,
                                   linear=True)
 
@@ -375,6 +411,9 @@ class Moves:
         return facts
 
     def lift(self):
+        if self.tilted:                         # back out the way it came in
+            frame, _, start, a = self.tilted
+            return self.arm.move_pose(hand_at(start, frame), linear=True, line=a)
         return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH, self.pick_yaw,
                                   linear=True)
 
@@ -426,6 +465,10 @@ class Moves:
         that was onto the tower the cube had come off, which the controller aborted after
         pushing the cube off the tower.
         """
+        if self.tilted:
+            frame, grip, start, a = self.tilted
+            self.arm.move_pose(hand_at(start, frame), then_line_to=hand_at(grip, frame))
+            return self.arm.move_pose(hand_at(grip, frame), linear=True, line=a)
         self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH, self.pick_yaw,
                            then_down_to=self.grip_z)
         return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z, self.pick_yaw,
