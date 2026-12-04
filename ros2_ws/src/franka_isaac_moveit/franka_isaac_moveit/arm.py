@@ -249,7 +249,9 @@ class Arm:
             joints = list(state.get_joint_group_positions(ARM_GROUP))
             new = all(max(abs(a - b) for a, b in zip(joints, other)) > SAME_POSTURE_RAD
                       for _, other, _ in found)
-            near_seed = max(abs(a - b) for a, b in zip(joints, seed)) <= MAX_FROM_SEED_RAD
+            # Not the wrist (joint 7): turning the hand about its own axis swings nothing. With
+            # it, every grip of a tilted cube with the fingers turned 90 degrees was dropped.
+            near_seed = max(abs(a - b) for a, b in zip(joints[:6], seed[:6])) <= MAX_FROM_SEED_RAD
             if new and near_seed and self.limit_margin(joints) >= LIMIT_MARGIN:
                 state.update()
                 found.append((max(abs(a - b) for a, b in zip(joints, seed)), joints, state))
