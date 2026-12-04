@@ -59,8 +59,10 @@ def _row(colour, x, y, count, step=CUBE_SIZE + GAP):
     return {f'{colour}_{i + 1}': (colour, x + i * step, y, 0) for i in range(count)}
 
 
-# Starting layouts: name -> (colour, x, y, level[, yaw in degrees]), x and y in panda_link0, level 0
-# on the table and n on n cubes. All lie 0.3-0.7 m in front of the base, in reach and in view.
+# Starting layouts: name -> (colour, x, y, level[, yaw[, tilt about x, tilt about y]]), x and y in
+# panda_link0, level 0 on the table and n on n cubes, angles in degrees. A level that is not a whole
+# number drops the cube from that height: it lands where physics puts it. All lie 0.3-0.7 m in
+# front of the base, in reach and in the camera's view.
 LAYOUTS = {
     # The three cubes of eval/pick_place.yaml.
     'classic': {'red_1': ('red', 0.45, -0.15, 0), 'blue_1': ('blue', 0.55, 0.05, 0),
@@ -85,6 +87,17 @@ LAYOUTS = {
                         ('blue', 2), ('blue', 3), ('green', 3), ('red', 3)],
                        [(x, y) for x in (0.35, 0.50, 0.65) for y in (-0.20, 0.0, 0.20)])}.items(),
                    (12, 37, 5, 44, 23, 30, 18, 41, 8))},
+    # Seven cubes dropped into the bin (BIN), which lies flat room for six, from staggered
+    # heights and tilted (fixed angles: the same drop each time); two on the table. Dropped onto
+    # the open table, piled cubes slid off and all came to rest flat.
+    'bin': {'red_1': ('red', 0.455, -0.045, 0.3, 20, 30, 10),
+            'blue_1': ('blue', 0.50, -0.04, 1.4, 60, 25, 40),
+            'green_1': ('green', 0.545, -0.005, 2.5, 5, 40, 35),
+            'red_2': ('red', 0.46, 0.005, 3.6, 75, 30, 20),
+            'blue_2': ('blue', 0.505, 0.01, 4.7, 40, 15, 50),
+            'green_2': ('green', 0.54, -0.05, 5.8, 15, 55, 5),
+            'red_3': ('red', 0.49, -0.02, 6.9, 30, 20, 60),
+            'blue_3': ('blue', 0.35, 0.20, 0, 30), 'green_3': ('green', 0.65, -0.22, 0, 45)},
     # A tower of three colours, a tower of two reds, the rest spread out.
     'towers': {'red_1': ('red', 0.40, -0.15, 0), 'blue_1': ('blue', 0.40, -0.15, 1),
                'green_1': ('green', 0.40, -0.15, 2), 'red_2': ('red', 0.55, 0.10, 0),
@@ -242,14 +255,16 @@ def place_cubes(stage, layout):
     material = cube_material(stage)
     to_world = base_to_world(stage)
     turn = Gf.Quatf(to_world.ExtractRotationQuat())     # cube sides square to the robot
-    for name, (colour, x, y, level, *yaw) in layout.items():
+    for name, (colour, x, y, level, *angles) in layout.items():
+        yaw, tilt_x, tilt_y = (list(angles) + [0.0, 0.0, 0.0])[:3]
         cube = UsdGeom.Cube.Define(stage, f'{CUBES}/{name}')
         cube.GetSizeAttr().Set(CUBE_SIZE)
         cube.GetDisplayColorAttr().Set([Gf.Vec3f(*COLOURS[colour])])
         z = (level + 0.5) * CUBE_SIZE + (level + 1) * DROP_HEIGHT     # each settles on the one below
         cube.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(x, y, z)))
-        cube.AddOrientOp().Set(turn * Gf.Quatf(Gf.Rotation(Gf.Vec3d(0, 0, 1),
-                                                         yaw[0] if yaw else 0.0).GetQuat()))
+        rotation = (Gf.Rotation(Gf.Vec3d(1, 0, 0), tilt_x) * Gf.Rotation(Gf.Vec3d(0, 1, 0), tilt_y)
+                    * Gf.Rotation(Gf.Vec3d(0, 0, 1), yaw))
+        cube.AddOrientOp().Set(turn * Gf.Quatf(rotation.GetQuat()))
         prim = cube.GetPrim()
         UsdPhysics.CollisionAPI.Apply(prim)
         UsdPhysics.RigidBodyAPI.Apply(prim)
@@ -257,6 +272,35 @@ def place_cubes(stage, layout):
         UsdShade.MaterialBindingAPI.Apply(prim).Bind(
             material, UsdShade.Tokens.weakerThanDescendants, 'physics')
     return list(layout)
+
+
+# A shallow open bin on the table, for layouts that use one: centre x, y in panda_link0, inner
+# length (x) and width (y), wall height and thickness, m. Static: the walls do not move.
+BINS = {'bin': (0.50, -0.02, 0.16, 0.12, 0.05, 0.01)}
+BIN = '/World/bin'
+
+
+def add_bin(stage, bin_size):
+    """Put a bin's four walls on the table (or take the bin away, for None)."""
+    stage.RemovePrim(BIN)
+    if bin_size is None:
+        return
+    to_world = base_to_world(stage)
+    turn = Gf.Quatf(to_world.ExtractRotationQuat())
+    cx, cy, length, width, height, wall = bin_size
+    walls = {'near': (cx - (length + wall) / 2, cy, wall, width + 2 * wall),
+             'far': (cx + (length + wall) / 2, cy, wall, width + 2 * wall),
+             'left': (cx, cy + (width + wall) / 2, length, wall),
+             'right': (cx, cy - (width + wall) / 2, length, wall)}
+    UsdGeom.Xform.Define(stage, BIN)
+    for name, (x, y, size_x, size_y) in walls.items():
+        box = UsdGeom.Cube.Define(stage, f'{BIN}/{name}')
+        box.GetSizeAttr().Set(1.0)
+        box.GetDisplayColorAttr().Set([Gf.Vec3f(0.55, 0.45, 0.35)])
+        box.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(x, y, height / 2 - 0.0014)))
+        box.AddOrientOp().Set(turn)
+        box.AddScaleOp().Set(Gf.Vec3f(size_x, size_y, height))
+        UsdPhysics.CollisionAPI.Apply(box.GetPrim())
 
 
 def add_camera(stage):
@@ -354,6 +398,7 @@ if stage.GetPrimAtPath(f'{ROBOT}/panda_hand/{RIGHT}').HasAPI(PhysxSchema.PhysxMi
 mirror_finger_targets()
 layout_name = str(layout) if 'layout' in dir() else 'classic'     # noqa: F821  (an --arg)
 cubes = place_cubes(stage, LAYOUTS[layout_name])
+add_bin(stage, BINS.get(layout_name))
 add_camera(stage)
 publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for name in cubes]
               + [CAMERA])
