@@ -25,3 +25,17 @@ def moveit_config():
         .moveit_cpp(file_path=os.path.join(config_dir, 'moveit_py.yaml'))
         .to_moveit_configs()
     )
+
+
+def rviz_node(config, **options):
+    """Start rviz with MoveIt's display: the planning scene, the attached cube and paths."""
+    from launch.substitutions import PathJoinSubstitution
+    from launch_ros.actions import Node
+    from launch_ros.substitutions import FindPackageShare
+    rviz_config = PathJoinSubstitution(
+        [FindPackageShare('moveit_resources_panda_moveit_config'), 'launch', 'moveit.rviz'])
+    return Node(package='rviz2', executable='rviz2', output='log', arguments=['-d', rviz_config],
+                parameters=[config.robot_description, config.robot_description_semantic,
+                            config.planning_pipelines, config.robot_description_kinematics,
+                            config.joint_limits],
+                **options)

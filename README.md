@@ -196,7 +196,8 @@ Then, each session:
    Extension Manager). Load Window > Examples > Robotics Examples > ROS2 > MoveIt > Franka MoveIt,
    press Play, and run `isaac/setup_scene.py` through the python_server. `isaac/viewport.py` with
    `--arg mode=off|dev|video` trades what you see for speed (0.85, 0.56, 0.18 of real time).
-3. In WSL: `scripts/start_moveit.sh`. For your own commands, set `RMW_IMPLEMENTATION=rmw_zenoh_cpp`.
+3. In WSL: `scripts/start_moveit.sh`, or `RVIZ=false scripts/start_moveit.sh` for batch runs (rviz
+   costs about 19 % of Isaac's speed; `ros2 launch franka_isaac_moveit rviz.launch.py` opens it later). For your own commands, set `RMW_IMPLEMENTATION=rmw_zenoh_cpp`.
 
 ## Licence
 

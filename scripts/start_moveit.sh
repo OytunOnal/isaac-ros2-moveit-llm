@@ -7,11 +7,15 @@
 # checks that all three controllers are active, and tries once more if not.
 #
 #   scripts/start_moveit.sh [log file]     (default ~/isaac_test/moveit.log)
+#   RVIZ=false scripts/start_moveit.sh     without rviz, for batch runs: Isaac ran at 0.57 of real
+#                                          time instead of 0.48. Open it later with
+#                                          ros2 launch franka_isaac_moveit rviz.launch.py
 source /opt/ros/lyrical/setup.bash
 source ~/isaac_ws/install/setup.bash
 export RMW_IMPLEMENTATION=rmw_zenoh_cpp QT_QPA_PLATFORM=xcb
 LOG=${1:-$HOME/isaac_test/moveit.log}
 mkdir -p "$(dirname "$LOG")"
+RVIZ=${RVIZ:-true}
 CONTROLLERS=3
 CLOCK_ADVANCE_S=3      # seconds of sim time /clock must advance before MoveIt starts
 
@@ -38,7 +42,7 @@ stop_moveit() {
 }
 
 start_moveit() {
-    setsid nohup ros2 launch franka_isaac_moveit moveit.launch.py > "$LOG" 2>&1 < /dev/null &
+    setsid nohup ros2 launch franka_isaac_moveit moveit.launch.py rviz:="$RVIZ" > "$LOG" 2>&1         < /dev/null &
     for _ in $(seq 1 60); do
         grep -qE "activated panda_arm_controller|Failed to activate" "$LOG" 2>/dev/null && break
         sleep 2

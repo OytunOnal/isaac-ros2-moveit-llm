@@ -13,7 +13,7 @@ from its demo.launch.py:
 
     ros2 launch franka_isaac_moveit moveit.launch.py [rviz:=false]
 """
-from franka_isaac_moveit.moveit_setup import EXECUTION, moveit_config
+from franka_isaac_moveit.moveit_setup import EXECUTION, moveit_config, rviz_node
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
@@ -38,17 +38,10 @@ def generate_launch_description():
     config = moveit_config()
     controllers_yaml = PathJoinSubstitution(
         [FindPackageShare('franka_isaac_moveit'), 'config', 'ros2_controllers.yaml'])
-    rviz_config = PathJoinSubstitution(
-        [FindPackageShare('moveit_resources_panda_moveit_config'), 'launch', 'moveit.rviz'])
     move_group = Node(
         package='moveit_ros_move_group', executable='move_group', output='screen',
         parameters=[config.to_dict(), EXECUTION])
-    rviz = Node(
-        package='rviz2', executable='rviz2', output='log', arguments=['-d', rviz_config],
-        condition=IfCondition(LaunchConfiguration('rviz')),
-        parameters=[config.robot_description, config.robot_description_semantic,
-                    config.planning_pipelines, config.robot_description_kinematics,
-                    config.joint_limits])
+    rviz = rviz_node(config, condition=IfCondition(LaunchConfiguration('rviz')))
     return LaunchDescription([
         DeclareLaunchArgument('rviz', default_value='true'),
         SetParameter(name='use_sim_time', value=True),
