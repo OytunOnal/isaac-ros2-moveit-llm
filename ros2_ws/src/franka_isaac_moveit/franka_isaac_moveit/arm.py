@@ -171,10 +171,17 @@ class Arm:
         return self.plan_to(self.posture_for(goal, near_current=True), self.joint_space), 'PTP'
 
     def straight_line(self, start, goal, avoid_collisions=False):
-        """Return a timed straight-line trajectory from `start` to `goal`, or None."""
+        """
+        Return a timed straight-line trajectory from `start` to `goal`, or None.
+
+        With `avoid_collisions`, None if any point of it touches what is in MoveIt's scene. That
+        is checked here, not by the service: the cubes and the bin's walls are in this node's
+        scene (MoveItPy's), and move_group's own scene, which the service checks, had none of
+        them. Asked to avoid collisions, it passed a line in that knocked a cube flat.
+        """
         request = GetCartesianPath.Request(
             group_name=ARM_GROUP, link_name=HAND, waypoints=[goal.pose], max_step=LINE_STEP_M,
-            revolute_jump_threshold=LINE_JUMP_RAD, avoid_collisions=avoid_collisions,
+            revolute_jump_threshold=LINE_JUMP_RAD, avoid_collisions=False,
             max_velocity_scaling_factor=LINE_SPEED, max_acceleration_scaling_factor=LINE_SPEED)
         request.header.frame_id = BASE
         request.start_state = robotStateToRobotStateMsg(start)
@@ -189,6 +196,11 @@ class Arm:
         # The service returned waypoints without times (the controller aborted at once); time
         # them here.
         line.apply_totg_time_parameterization(LINE_SPEED, LINE_SPEED)
+        if avoid_collisions:            # every waypoint (is_path_valid took no trajectory here)
+            with self.scene.read_only() as scene:
+                if any(scene.is_state_colliding(state, ARM_GROUP, False)
+                       for state, _duration in line):
+                    return None
         return line
 
     def move_ready(self):
