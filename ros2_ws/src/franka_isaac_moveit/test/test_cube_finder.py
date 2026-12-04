@@ -1,4 +1,4 @@
-"""The cube finder sees every visible cube in saved overhead frames, checked against Isaac's truth."""
+"""The cube finder sees every visible cube in saved overhead frames, checked by Isaac's truth."""
 import json
 import math
 import pathlib

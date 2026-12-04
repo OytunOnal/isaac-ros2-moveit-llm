@@ -6,9 +6,13 @@ are its top face. The face's centre and median depth give a 3D point through the
 intrinsics (/camera/camera_info) and its pose (overhead_camera on /isaac_truth_tf, as a calibrated
 camera's would be known); the cube's centre is half a cube below. Its yaw is the face's rotation.
 
-Poses go on /cube_poses, relative to panda_link0, in the same form as Isaac's ground truth, so
-pick_place can take cube positions from either. A cube that is hidden (under the hand, or inside a
-tower) is not published, and readers keep its last pose.
+On a message on /look_request, the first frame rendered after it is looked at: the cubes found
+get names from cube_tracker.Tracker (red_1, red_2... kept as cubes move) and go on /cube_poses,
+relative to panda_link0, in the same form as Isaac's ground truth, so pick_place can take cube
+positions from either. Only then: pick_place asks once the arm is out of the camera's view, as a
+frame with the arm in it hid cubes and mixed up their names. A cube out of sight is not published,
+and readers keep its last pose; cubes known to be under a cube seen come out as unknown_1... The
+robot reports each cube it put down on /cube_moved, so the tracker looks for it there.
 
     ros2 run franka_isaac_moveit cube_finder
 """
@@ -27,9 +31,8 @@ MIN_TOP_PIXELS = 200        # a whole top face is about 900 pixels; fewer means 
 MIN_COLOUR_PIXELS = 100     # of a cube's hue, sides included
 FACE_AREA = (0.6, 1.4)      # a face found must be this share of a whole face's pixels
 WORKSPACE = ((0.2, 0.8), (-0.4, 0.4))   # m, x and y in panda_link0: the table in front of the arm
-# Frames looked at per second (wall clock). Every frame, some 20 a second, took two to three CPU
-# cores and slowed Isaac; pick_place only needs fresh poses when it looks, once a task.
-RATE_HZ = 2.0
+# s after a look request: frames received sooner may have been rendered before the arm had left.
+FRESH_AFTER_S = 0.5
 NEAR_PIXELS = 61            # side of the square round a coloured patch to look in: two cubes
 SATURATION, VALUE = 100, 60  # the table and the robot are grey: low saturation
 HUES = {                    # OpenCV hue, 0-179
@@ -52,7 +55,7 @@ class Seen:
 
 def find_cubes(rgb, depth, intrinsics, camera_rotation, camera_position):
     """
-    Return every cube whose top face shows, as a list of Seen; cubes of a colour are not told apart.
+    Return every cube whose top face shows, as Seen; cubes of one colour are not told apart.
 
     `rgb` is HxWx3 uint8, `depth` HxW float metres along the view axis, `intrinsics` the 3x3 K;
     the camera's rotation and position are its optical frame (z forward, y down) in panda_link0.
@@ -165,9 +168,13 @@ def main():
     from sensor_msgs.msg import CameraInfo, Image
     from tf2_msgs.msg import TFMessage
 
+    from franka_isaac_moveit.cube_tracker import Tracker
+    from std_msgs.msg import Empty
+
     rclpy.init()
     node = Node('cube_finder')
     bridge = CvBridge()
+    tracker = Tracker()
     state = {}
     publisher = node.create_publisher(TFMessage, 'cube_poses', 10)
 
@@ -183,23 +190,33 @@ def main():
             return
         if depth.header.stamp != msg.header.stamp:      # colour and depth of the same frame only
             return
-        now = time.monotonic()
-        if now - state.get('last', 0.0) < 1.0 / RATE_HZ:
-            return
-        state['last'] = now
-        cubes = find_cubes(bridge.imgmsg_to_cv2(msg, 'rgb8'),
-                           bridge.imgmsg_to_cv2(depth, '32FC1'), state['k'], *state['camera'])
+        asked = state.get('asked')
+        if asked is None or time.monotonic() < asked + FRESH_AFTER_S:
+            return                                      # only frames asked for: see the docstring
+        state['asked'] = None
+        cubes = tracker.update(find_cubes(
+            bridge.imgmsg_to_cv2(msg, 'rgb8'), bridge.imgmsg_to_cv2(depth, '32FC1'),
+            state['k'], *state['camera']))
         transforms = []
-        for name, cube in cubes.items():
+        for cube in cubes:
             t = TransformStamped()
             t.header.stamp, t.header.frame_id = msg.header.stamp, 'panda_link0'
-            t.child_frame_id = name
+            t.child_frame_id = cube.name
             place, turn = t.transform.translation, t.transform.rotation
             place.x, place.y, place.z = cube.x, cube.y, cube.z
             turn.z, turn.w = math.sin(cube.yaw / 2), math.cos(cube.yaw / 2)
             transforms.append(t)
         publisher.publish(TFMessage(transforms=transforms))
 
+    def on_moved(msg):
+        for t in msg.transforms:
+            p, q = t.transform.translation, t.transform.rotation
+            tracker.moved(t.child_frame_id, p.x, p.y, p.z,
+                          math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+
+    node.create_subscription(Empty, 'look_request',
+                             lambda m: state.__setitem__('asked', time.monotonic()), 10)
+    node.create_subscription(TFMessage, 'cube_moved', on_moved, 10)
     node.create_subscription(TFMessage, 'isaac_truth_tf', on_truth, 10)
     node.create_subscription(CameraInfo, 'camera/camera_info',
                              lambda m: state.__setitem__('k', np.array(m.k).reshape(3, 3)), 1)

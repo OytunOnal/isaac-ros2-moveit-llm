@@ -8,7 +8,7 @@ a summary in the matching .md. Run it through the launch file, which hands MoveI
 this node:
 
     ros2 launch franka_isaac_moveit pick_place.launch.py tasks:=eval/pick_place.yaml
-    ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_cube x:=0.35 y:=-0.05
+    ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_1 x:=0.35 y:=-0.05
 """
 import argparse
 from dataclasses import asdict, dataclass
@@ -23,10 +23,13 @@ from franka_isaac_moveit.arm import Arm, TABLE_TOP
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, task_tree
 from franka_isaac_moveit.truth import Pose, Truth
+from geometry_msgs.msg import TransformStamped
 from moveit.planning import MoveItPy
 from py_trees.common import Status
 import rclpy
 from rclpy.node import Node
+from std_msgs.msg import Empty
+from tf2_msgs.msg import TFMessage
 import yaml
 
 CUBE_SIZE = 0.05        # m, as in isaac/setup_scene.py
@@ -43,6 +46,7 @@ LIFTED_Z = 0.05         # m: the cube must rise at least this far with the hand 
 # they close on to their target, 15 mm (see Arm.close_fingers).
 HOLDING = (CUBE_SIZE / 2 - 0.005, CUBE_SIZE / 2 + 0.005)
 HAND_FRAME = 'panda_hand'
+CAMERA_FRAME = 'overhead_camera'
 NONE = 'none'           # an unset argument: launch drops empty strings from the command line
 
 
@@ -88,6 +92,9 @@ class PickPlace:
         self.truth = truth
         self.seen = seen or truth
         self.camera = seen is not None
+        if self.camera:     # see cube_finder: look when asked; told where moved cubes went
+            self.look_request = arm.node.create_publisher(Empty, 'look_request', 10)
+            self.cube_moved = arm.node.create_publisher(TFMessage, 'cube_moved', 10)
         self.until = until
         self.steps = None
 
@@ -97,6 +104,16 @@ class PickPlace:
         for frame in self.seen.frames():
             if frame.endswith('_cube'):
                 self.arm.add_cube(frame, self.seen.pose(frame), CUBE_SIZE)
+
+    def report_moved(self, name, pose):
+        """Tell cube_finder where the robot put cube `name`, so it keeps the name there."""
+        t = TransformStamped()
+        t.header.frame_id, t.child_frame_id = 'panda_link0', name
+        t.transform.translation.x, t.transform.translation.y = pose.x, pose.y
+        t.transform.translation.z = pose.z
+        t.transform.rotation.z = math.sin(pose.yaw / 2)
+        t.transform.rotation.w = math.cos(pose.yaw / 2)
+        self.cube_moved.publish(TFMessage(transforms=[t]))
 
     def holding(self):
         """Tell from the fingers whether they hold a cube, and where they are (mm)."""
@@ -110,18 +127,33 @@ class PickPlace:
 
     def snapshot(self, name):
         """Where the cube and the hand truly are (Isaac), in mm, for every step record."""
-        cube, hand = self.truth.pose(name), self.truth.pose(HAND_FRAME)
-        return {'cube_mm': [round(v * 1000) for v in (cube.x, cube.y, cube.z)],
-                'hand_mm': [round(v * 1000) for v in (hand.x, hand.y, hand.z)]}
+        hand = self.truth.pose(HAND_FRAME)
+        facts = {'hand_mm': [round(v * 1000) for v in (hand.x, hand.y, hand.z)]}
+        if name:
+            cube = self.truth.pose(name)
+            facts = {'cube_mm': [round(v * 1000) for v in (cube.x, cube.y, cube.z)], **facts}
+        return facts
+
+    def truth_name(self, name):
+        """
+        Return Isaac's name for the cube the robot calls `name`: the true cube nearest its pose.
+
+        The camera's names (cube_tracker) need not be Isaac's: three red cubes are told apart only
+        by where they are. From the truth, the names are the same.
+        """
+        if not self.camera:
+            return name
+        seen = self.seen.pose(name)
+        cubes = [f for f in self.truth.frames() if f != CAMERA_FRAME and not f.startswith('panda')]
+        return min(cubes, key=lambda f: math.dist(
+            (seen.x, seen.y, seen.z), (self.truth.pose(f).x, self.truth.pose(f).y,
+                                       self.truth.pose(f).z)))
 
     def run(self, task: Task):
         """Run one task through its behaviour tree (task_tree.py), then judge it in Isaac."""
         start = time.monotonic()
-        self.steps = Steps(task.label, lambda: self.snapshot(task.cube), self.until)
-        base = self.truth.pose(task.onto) if task.onto else None      # judged by the truth
-        target = (base.x, base.y) if base else tuple(task.to)
-        bottom_z = base.z + CUBE_SIZE / 2 if base else TABLE_TOP
         moves = Moves(self, task)
+        self.steps = Steps(task.label, lambda: self.snapshot(moves.truth_cube), self.until)
         tree = task_tree(moves, self.steps)
         failure = ''
         try:
@@ -132,9 +164,14 @@ class PickPlace:
             failure = self.steps.why() or 'pick and place failed'
         drawing = picture(tree)
         print(drawing, flush=True)
-        base_after = self.truth.pose(task.onto) if task.onto else None
-        result = judge(task, target, bottom_z, moves.rise, self.truth.pose(task.cube),
-                       moved(base, base_after), time.monotonic() - start, failure)
+        # Judged by the truth, on the cubes Isaac has where the robot saw its cubes at the start.
+        base = moves.base_before
+        target = (base.x, base.y) if base else tuple(task.to or (0.0, 0.0))
+        bottom_z = base.z + CUBE_SIZE / 2 if base else TABLE_TOP
+        base_after = self.truth.pose(moves.truth_base) if base else None
+        final = self.truth.pose(moves.truth_cube) if moves.truth_cube else Pose(0, 0, 0, 0)
+        result = judge(task, target, bottom_z, moves.rise, final, moved(base, base_after),
+                       time.monotonic() - start, failure or self.steps.why())
         result.failed_at = self.steps.failed_at()
         result.steps = self.steps.as_list()
         result.tree = drawing
@@ -159,6 +196,9 @@ class Moves:
         self.cube = None        # where the cube was when the pick started
         self.grip_z = None
         self.rise = 0.0         # how far the cube rose with the hand, by the truth, for the record
+        self.truth_cube = job.cube if not task.camera else None     # Isaac's names, from `look`
+        self.truth_base = job.onto if not task.camera else None
+        self.base_before = None     # where the cube to stack on truly was at the start
 
     def look(self):
         """With the camera: clear the view, take fresh poses, set MoveIt's scene and the goal."""
@@ -167,11 +207,18 @@ class Moves:
         if self.task.camera:
             start = time.monotonic()
             facts = self.arm.move_ready()               # the arm out of the camera's view
+            self.task.look_request.publish(Empty())
             hidden = self.seen.wait_since(needed, start)
             if hidden:
                 raise RuntimeError(f'the camera does not see {", ".join(hidden)}')
+            self.truth_cube = self.task.truth_name(self.name)
+            if self.job.onto:
+                self.truth_base = self.task.truth_name(self.job.onto)
             facts['seen_off_mm'] = {n: round(self.seen.pose(n).distance_xy(
-                self.truth.pose(n).x, self.truth.pose(n).y) * 1000, 1) for n in needed}
+                self.truth.pose(t).x, self.truth.pose(t).y) * 1000, 1)
+                for n, t in zip(needed, [self.truth_cube, self.truth_base])}
+        if self.job.onto:
+            self.base_before = self.truth.pose(self.truth_base)
         self.task.sync_scene()
         if self.job.onto:
             base = self.seen.pose(self.job.onto)
@@ -229,8 +276,10 @@ class Moves:
                                    linear=True)
         time.sleep(SETTLE_S)
         # Where it was put down; the camera may not see it under the hand. The next look updates.
-        self.arm.add_cube(self.name, Pose(self.x, self.y, self.bottom_z + CUBE_SIZE / 2,
-                                          self.cube.yaw), CUBE_SIZE)
+        put = Pose(self.x, self.y, self.bottom_z + CUBE_SIZE / 2, self.cube.yaw)
+        self.arm.add_cube(self.name, put, CUBE_SIZE)
+        if self.task.camera:
+            self.task.report_moved(self.name, put)
         return facts
 
     def not_held(self):
@@ -314,7 +363,7 @@ def summary(results, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument('--tasks', default=NONE, help='YAML list of tasks; overrides the rest')
-    parser.add_argument('--cube', default='red_cube')
+    parser.add_argument('--cube', default='red_1')
     parser.add_argument('--to', nargs=2, type=float, default=[0.35, -0.05], metavar=('X', 'Y'))
     parser.add_argument('--onto', default=NONE, help='put the cube on this one instead')
     parser.add_argument('--until', default=NONE, help='halt after this step, e.g. lift')
@@ -330,8 +379,10 @@ def main():
     task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), truth, until, seen)
     jobs = load_tasks(args)
     # A fixed 2 s wait at times ended before the first truth message came (KeyError: 'red_cube').
-    needed = {HAND_FRAME} | {job.cube for job in jobs} | {job.onto for job in jobs if job.onto}
-    missing = truth.wait_for(needed)
+    # With the camera, the cubes are waited for in `look`, once the arm is out of the way: the
+    # last task leaves the hand over the cube it put down, hiding it and those around it.
+    cubes = {job.cube for job in jobs} | {job.onto for job in jobs if job.onto}
+    missing = truth.wait_for({HAND_FRAME} | (cubes if seen is None else set()))
     if missing:
         print(f'no true pose of {", ".join(missing)} on /isaac_truth_tf: is Isaac playing, and '
               f'has isaac/setup_scene.py run?', flush=True)

@@ -63,8 +63,8 @@ def _row(colour, x, y, count, step=CUBE_SIZE + GAP):
 # n on n cubes. All lie 0.3-0.7 m in front of the base, in reach and in the camera's view.
 LAYOUTS = {
     # The three cubes of eval/pick_place.yaml.
-    'classic': {'red_cube': ('red', 0.45, -0.15, 0), 'blue_cube': ('blue', 0.55, 0.05, 0),
-                'green_cube': ('green', 0.45, 0.25, 0)},
+    'classic': {'red_1': ('red', 0.45, -0.15, 0), 'blue_1': ('blue', 0.55, 0.05, 0),
+                'green_1': ('green', 0.45, 0.25, 0)},
     # Nine, three of each colour, 0.15 m apart, no colour next to itself.
     'grid9': {f'{colour}_{n}': (colour, x, y, 0) for (colour, n), (x, y) in zip(
         [('red', 1), ('blue', 1), ('green', 1), ('green', 2), ('red', 2), ('blue', 2),

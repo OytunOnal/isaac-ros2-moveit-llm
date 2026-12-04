@@ -4,8 +4,8 @@ Pick cubes up and put them down elsewhere, judged against Isaac's ground truth.
 Needs Isaac Sim playing the scene from isaac/setup_scene.py and moveit.launch.py running.
 
     ros2 launch franka_isaac_moveit pick_place.launch.py tasks:=eval/pick_place.yaml
-    ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_cube x:=0.35 y:=-0.05
-    ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_cube onto:=blue_cube
+    ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_1 x:=0.35 y:=-0.05
+    ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_1 onto:=blue_1
     ros2 launch franka_isaac_moveit pick_place.launch.py ... source:=truth   (cubes from Isaac)
 """
 from franka_isaac_moveit.moveit_setup import EXECUTION, moveit_config
@@ -15,7 +15,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 # 'none' for unset: launch drops empty strings from the command line, shifting the arguments.
-ARGUMENTS = {'tasks': 'none', 'cube': 'red_cube', 'x': '0.35', 'y': '-0.05', 'onto': 'none',
+ARGUMENTS = {'tasks': 'none', 'cube': 'red_1', 'x': '0.35', 'y': '-0.05', 'onto': 'none',
              'until': 'none', 'out': 'results', 'source': 'camera'}
 
 

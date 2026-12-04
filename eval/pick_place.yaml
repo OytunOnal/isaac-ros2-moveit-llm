@@ -1,18 +1,18 @@
 # Pick-and-place evaluation. The tasks run in order from the layout isaac/setup_scene.py makes:
-#   red_cube (0.45, -0.15), blue_cube (0.55, 0.05), green_cube (0.45, 0.25), in panda_link0, metres.
+#   red_1 (0.45, -0.15), blue_1 (0.55, 0.05), green_1 (0.45, 0.25), in panda_link0, metres.
 # Each starts from where the earlier ones left the cubes, and the last three bring the layout back.
 # A task names `to` (a spot on the table) or `onto` (another cube; not `on`, which YAML reads as
 # true). Every target keeps at least 0.14 m from the other cubes, so the open fingers (0.08 m)
 # clear them.
-- {label: m1, cube: red_cube, to: [0.35, -0.05]}
-- {label: m2, cube: blue_cube, to: [0.60, -0.15]}
-- {label: m3, cube: green_cube, to: [0.40, 0.15]}
-- {label: m4, cube: red_cube, to: [0.55, 0.10]}
-- {label: m5, cube: blue_cube, to: [0.30, -0.20]}      # close to the base
-- {label: m6, cube: green_cube, to: [0.65, 0.20]}      # far out
-- {label: s1, cube: red_cube, onto: blue_cube}
-- {label: s2, cube: green_cube, onto: red_cube}          # a tower of three
-- {label: m7, cube: green_cube, to: [0.45, 0.25]}      # take the tower down
-- {label: m8, cube: red_cube, to: [0.45, -0.15]}
-- {label: m9, cube: blue_cube, to: [0.55, 0.05]}
-- {label: s3, cube: red_cube, onto: green_cube}
+- {label: m1, cube: red_1, to: [0.35, -0.05]}
+- {label: m2, cube: blue_1, to: [0.60, -0.15]}
+- {label: m3, cube: green_1, to: [0.40, 0.15]}
+- {label: m4, cube: red_1, to: [0.55, 0.10]}
+- {label: m5, cube: blue_1, to: [0.30, -0.20]}      # close to the base
+- {label: m6, cube: green_1, to: [0.65, 0.20]}      # far out
+- {label: s1, cube: red_1, onto: blue_1}
+- {label: s2, cube: green_1, onto: red_1}          # a tower of three
+- {label: m7, cube: green_1, to: [0.45, 0.25]}      # take the tower down
+- {label: m8, cube: red_1, to: [0.45, -0.15]}
+- {label: m9, cube: blue_1, to: [0.55, 0.05]}
+- {label: s3, cube: red_1, onto: green_1}
