@@ -11,6 +11,15 @@ One pick-and-place task as a behaviour tree (py_trees).
     │   │           ├── move top away   the top cube on it to a free spot: a task of its own
     │   │           ├── look again      and see what is under it (an unknown cube gets a name)
     │   │           └── again
+    │   ├── ? room or squeeze in
+    │   │   ├── ⟳ make room     until the fingers fit beside it, after MAX_ASIDE cubes moved aside
+    │   │   │   └── ? room or move one aside
+    │   │   │       ├── room?   one way round, the open fingers miss every cube beside it
+    │   │   │       └── → move one aside
+    │   │   │           ├── move aside  the nearest cube in the way with fewest in it: a task
+    │   │   │           ├── look again
+    │   │   │           └── again
+    │   │   └── squeeze in      no room made: grip it anyway, the way that touches fewest
     │   ├── open, approach, descend, grip, lift
     │   ├── holding?            the fingers rest on a cube's faces, not closed on nothing
     │   └── carry, lower, release, withdraw
@@ -38,6 +47,7 @@ from py_trees.common import Status
 
 PICK = ['approach', 'descend', 'grip', 'lift']        # after look and open (work.open_fingers)
 MAX_UNCOVER = 5         # cubes lifted off the one to pick: after that many it gives up
+MAX_ASIDE = 3           # cubes moved aside from the one to pick: then it squeezes in
 PLACE = ['carry', 'lower', 'release', 'withdraw']
 
 
@@ -116,9 +126,19 @@ def task_tree(work, steps):
         'clear or lift one off', memory=True,
         children=[Check('clear?', work.clear, steps), lift_one_off]),
         MAX_UNCOVER, work.gave_up)
+    move_one_aside = py_trees.composites.Sequence('move one aside', memory=True, children=[
+        act('move aside'), act('look again'), py_trees.behaviours.Failure('again'),
+    ])
+    make_room = Until('make room', py_trees.composites.Selector(
+        'room or move one aside', memory=True,
+        children=[Check('room?', work.room, steps), move_one_aside]),
+        MAX_ASIDE, work.gave_up)
+    room_or_squeeze = py_trees.composites.Selector('room or squeeze in', memory=True,
+                                                   children=[make_room, act('squeeze in')])
     pick_place = py_trees.composites.Sequence('pick and place', memory=True, children=[
         act('look'),
         uncover,
+        room_or_squeeze,
         Act('open', work.open_fingers, steps),
         *[act(name) for name in PICK],
         Check('holding?', work.holding, steps, must=True),

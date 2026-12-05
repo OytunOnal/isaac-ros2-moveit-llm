@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import math
 
-from franka_isaac_moveit.grasp import free_yaws
+from franka_isaac_moveit.grasp import free_yaws, ranked_yaws
 
 Z = 0.0236              # a cube on the table
 TIPS = 0.014            # fingertips 15 mm above the table, gripping a cube on it
@@ -48,10 +48,23 @@ def test_a_turned_cube_offers_its_own_yaw_and_a_quarter_turn_back_towards_zero()
 
 
 def test_a_turned_neighbour_reaches_further_than_a_square_one():
-    # 102 mm away along the finger axis: a square neighbour reaches 25 mm and leaves 77, clear of
-    # the fingers' 68.5 and the 5 mm margin; one turned 45 degrees reaches 35.4 and is in the way.
-    assert free_yaws(0.5, 0.0, 0.0, TIPS, [Cube(0.5, 0.102)]) == [0.0, math.pi / 2]
-    assert free_yaws(0.5, 0.0, 0.0, TIPS, [Cube(0.5, 0.102, yaw=math.pi / 4)]) == [math.pi / 2]
+    # 92 mm away along the finger axis: a square neighbour reaches 25 mm and leaves 67, clear of
+    # the fingers' 59.5 and the 5 mm margin; one turned 45 degrees reaches 35.4 and is in the way.
+    assert free_yaws(0.5, 0.0, 0.0, TIPS, [Cube(0.5, 0.092)]) == [0.0, math.pi / 2]
+    assert free_yaws(0.5, 0.0, 0.0, TIPS, [Cube(0.5, 0.092, yaw=math.pi / 4)]) == [math.pi / 2]
+
+
+def test_boxed_in_the_way_with_fewest_cubes_in_it_comes_first_with_their_names():
+    around = {'red_2': Cube(0.5 - STEP, 0.0), 'blue_1': Cube(0.5, STEP),
+              'blue_2': Cube(0.5, -STEP)}
+    assert ranked_yaws(0.5, 0.0, 0.0, TIPS, around) == [
+        (math.pi / 2, ['red_2']), (0.0, ['blue_1', 'blue_2'])]
+
+
+def test_the_narrower_opening_fits_where_the_full_one_did_not():
+    # 95 mm away along the finger axis, its near side 70 mm out: fully open, the fingers reached
+    # 68.5 mm and with the 5 mm margin it was in the way; at the grip opening they reach 59.5.
+    assert free_yaws(0.5, 0.0, 0.0, TIPS, [Cube(0.5, 0.095)]) == [0.0, math.pi / 2]
 
 
 def test_a_free_spot_is_the_nearest_clear_one_and_keeps_off_what_it_is_told():
@@ -64,3 +77,11 @@ def test_a_free_spot_is_the_nearest_clear_one_and_keeps_off_what_it_is_told():
     assert free_yaws(x, y, 0.0, TIPS, cubes)
     assert free_spot(tower, [Cube(x0 / 100, y0 / 100) for x0 in range(30, 72, 6)
                              for y0 in range(-27, 28, 6)]) is None     # no room left
+
+
+def test_a_way_brushing_two_cubes_beats_one_landing_on_a_cube():
+    # Fingers along y reach 59.5 mm: a cube 3 mm clear of each finger along y is within the
+    # margin (brushed); across, fingers along x land 15 mm deep on a cube.
+    brush = 0.0595 + 0.025 + 0.003
+    around = {'a': Cube(0.5, brush), 'b': Cube(0.5, -brush), 'c': Cube(0.5 + 0.0595 + 0.010, 0.0)}
+    assert ranked_yaws(0.5, 0.0, 0.0, TIPS, around) == [(0.0, ['a', 'b']), (math.pi / 2, ['c'])]

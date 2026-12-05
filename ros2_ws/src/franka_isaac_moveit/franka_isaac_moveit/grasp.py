@@ -2,15 +2,18 @@
 Which way to turn the hand so its open fingers miss the cubes around the one it grips or sets down.
 
 The fingers open and close along the hand's y axis: at yaw 0 that is panda_link0's y. Measured in
-Isaac, in the hand's frame, fingers open: each finger reaches 68.5 mm out along that axis and is
-21 mm wide across it. So a cube right beside the one gripped, 2 mm apart, is in the way along the
-finger axis and clear across it. A cube looks the same every 90 degrees, so the hand can grip it
-either way round: free_yaws() returns the ways that miss every cube nearby.
+Isaac, in the hand's frame, fingers fully open (80 mm): each finger reaches 68.5 mm out along that
+axis and is 21 mm wide across it. To grip a cube they open only to GRIP_OPENING, 6 mm clear of it
+a side, and reach 59.5 mm. A cube right beside the one gripped is in the way along the finger axis
+and clear across it. A cube looks the same every 90 degrees, so the hand can grip it either way
+round: ranked_yaws() gives both, the cubes in each one's way, the way with fewest first.
 """
 import math
 
 CUBE_SIZE = 0.05
-FINGER_OUTER = 0.0685       # m from the hand's centre to a finger's outer side, fingers open
+GRIP_OPENING = CUBE_SIZE + 2 * 0.006      # m between the fingers coming down on a cube
+FINGER_THICKNESS = 0.0685 - 0.04            # m: fully open (0.04 a finger) they reach 68.5 mm
+FINGER_OUTER = GRIP_OPENING / 2 + FINGER_THICKNESS  # m from the hand's centre, at GRIP_OPENING
 FINGER_HALF_WIDTH = 0.0105  # m, across the finger axis
 MARGIN = 0.005              # m kept clear besides; placing is good to about 1.5 mm
 
@@ -23,15 +26,33 @@ def free_yaws(x, y, yaw, fingertip_z, others):
     cube's centre) and yaw. A cube whose top is below the fingertips is never in the way. The
     preferred yaw, `yaw`, comes first; an empty list means the cube is boxed in on both axes.
     """
+    return [hand_yaw for hand_yaw, blocking in ranked_yaws(x, y, yaw, fingertip_z, others)
+            if not blocking]
+
+
+def ranked_yaws(x, y, yaw, fingertip_z, others):
+    """
+    Return both hand yaws with the cubes in each one's way, the way with fewest first.
+
+    `others` is a list of cubes or a dict of them by name; the cubes in the way come as the list's
+    cubes or the dict's names. The ways are ranked by how deep the fingers would cut into cubes
+    (overlap), then by how many they come within MARGIN of: a finger brushing a cube's side
+    still comes down, one over a cube lands on it, and the descent was aborted 20 mm short. With
+    both alike, `yaw` comes first.
+    """
+    items = others.items() if isinstance(others, dict) else [(o, o) for o in others]
     first = fold(yaw)
     turned = first + (math.pi / 2 if first <= 0 else -math.pi / 2)  # the other way, near zero
-    free = []
+    ranked = []
     for hand_yaw in (first, turned):
         along = (-math.sin(hand_yaw), math.cos(hand_yaw))       # the finger axis
         across = (math.cos(hand_yaw), math.sin(hand_yaw))
-        if all(not in_the_way(o, x, y, along, across, fingertip_z) for o in others):
-            free.append(hand_yaw)
-    return free
+        blocking = [(key, overlap(o, x, y, along, across, fingertip_z)) for key, o in items
+                    if in_the_way(o, x, y, along, across, fingertip_z)]
+        cut = sum(max(0.0, depth) for _, depth in blocking)
+        ranked.append((cut, len(blocking), hand_yaw, [key for key, _ in blocking]))
+    ranked.sort(key=lambda r: (round(r[0], 4), r[1]))
+    return [(hand_yaw, keys) for _, _, hand_yaw, keys in ranked]
 
 
 def in_the_way(cube, x, y, along, across, fingertip_z):
@@ -42,6 +63,16 @@ def in_the_way(cube, x, y, along, across, fingertip_z):
             < FINGER_HALF_WIDTH + MARGIN
             and abs(dx * along[0] + dy * along[1]) - reach(cube.yaw, along)
             < FINGER_OUTER + MARGIN)
+
+
+def overlap(cube, x, y, along, across, fingertip_z):
+    """Return how deep (m) the fingers would cut into `cube`; 0 or less if they miss it."""
+    if cube.z + CUBE_SIZE / 2 <= fingertip_z:
+        return -math.inf
+    dx, dy = cube.x - x, cube.y - y
+    gap_across = abs(dx * across[0] + dy * across[1]) - reach(cube.yaw, across)
+    gap_along = abs(dx * along[0] + dy * along[1]) - reach(cube.yaw, along)
+    return min(FINGER_HALF_WIDTH - gap_across, FINGER_OUTER - gap_along)
 
 
 def reach(yaw, direction):

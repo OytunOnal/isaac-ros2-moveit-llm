@@ -328,8 +328,8 @@ class Arm:
         dot = abs(q.x * r.x + q.y * r.y + q.z * r.z + q.w * r.w)
         return math.dist((p.x, p.y, p.z), (g.x, g.y, g.z)), 2 * math.acos(min(1.0, dot))
 
-    def open_fingers(self):
-        return self.set_fingers(FINGER_OPEN)
+    def open_fingers(self, per_finger=FINGER_OPEN):
+        return self.set_fingers(per_finger)
 
     def close_fingers(self, width):
         """Squeeze an object `width` wide; the fingers stop at its faces (see GRIP_DEPTH)."""

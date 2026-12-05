@@ -25,7 +25,7 @@ import pathlib
 import time
 
 from franka_isaac_moveit.arm import Arm, hand_at, NoPlan, TABLE_TOP
-from franka_isaac_moveit.grasp import fold, free_spot, free_yaws
+from franka_isaac_moveit.grasp import fold, free_spot, GRIP_OPENING, ranked_yaws
 from franka_isaac_moveit.shapes import expected, free_place, KINDS, plan, ShapeError
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
@@ -111,6 +111,7 @@ class PickPlace:
             self.look_request = arm.node.create_publisher(Empty, 'look_request', 10)
             self.cube_moved = arm.node.create_publisher(TFMessage, 'cube_moved', 10)
         self.until = until
+        self.keep = set()   # cubes never to move out of the way: a shape's, once in place
         self.steps = None
 
     def sync_scene(self):
@@ -189,6 +190,8 @@ class PickPlace:
             run_tree(tree)
         except Stop as stop:                    # asked to halt here: leave the robot as it is
             failure = f'stopped after {stop}'
+        # Only the task failing fails it: a step that failed on the way and was got round (no
+        # room made: squeezed in) does not. Its reason stays in the step record.
         if not failure and tree.children[0].status != Status.SUCCESS:
             failure = self.steps.why() or 'pick and place failed'
         drawing = picture(tree)
@@ -204,7 +207,7 @@ class PickPlace:
             target, bottom_z, base_moved = tuple(task.to or (0.0, 0.0)), TABLE_TOP, 0.0
         final = self.truth.pose(moves.truth_cube) if moves.truth_cube else Pose(0, 0, 0, 0)
         result = judge(task, target, bottom_z, moves.rise, final, base_moved,
-                       time.monotonic() - start, failure or self.steps.why())
+                       time.monotonic() - start, failure)
         result.failed_at = self.steps.failed_at()
         result.steps = self.steps.as_list()
         result.tree = drawing
@@ -220,8 +223,10 @@ class Moves:
     out when the step starts; Isaac's truth only goes into the records.
     """
 
-    def __init__(self, task: PickPlace, job: Task):
+    def __init__(self, task: PickPlace, job: Task, aside=True):
+        """`aside`: whether cubes beside the one to pick may be moved out of the way."""
         self.task, self.arm, self.truth, self.seen = task, task.arm, task.truth, task.seen
+        self.aside = aside
         self.job = job
         self.name = job.cube
         self.x = self.y = self.place_z = None   # where to put the cube, from `look`
@@ -318,8 +323,52 @@ class Moves:
 
     def move_top_away(self):
         """Lift the top cube off the one to pick and set it on a free spot: a task of its own."""
-        names, above = self.on_it()
-        top = names[-1]
+        names, _ = self.on_it()
+        return self.move_away(names[-1], 'lift')
+
+    def room(self):
+        """Whether the open fingers miss every cube beside the one to pick, one way round."""
+        cube = self.seen.pose(self.name)
+        if tilt_deg(cube.turn) >= FLAT_DEG:     # its grips are checked against MoveIt's scene
+            return True, {}
+        ranked = self.ranked_grips(cube)
+        if not ranked[0][1]:
+            return True, {}
+        return False, {'in_the_way': {round(math.degrees(y)): names for y, names in ranked}}
+
+    def move_aside(self):
+        """
+        Move a cube that leaves the fingers no room to a free spot: a task of its own.
+
+        Of the way round with fewest cubes in it, the nearest that may be moved: not a cube to
+        stack on, nor one of a shape already in place (PickPlace.keep).
+        """
+        cube = self.seen.pose(self.name)
+        _, names = self.ranked_grips(cube)[0]
+        if not self.aside:
+            self.stopped = True
+            raise RuntimeError(f'{self.name} is itself being moved out of the way: '
+                               'it makes no room, it squeezes in')
+        movable = [n for n in names if n not in self.bases and n not in self.task.keep]
+        if not movable:
+            self.stopped = True
+            raise RuntimeError(f'{", ".join(names)} may not be moved, and leave no room')
+        nearest = min(movable, key=lambda n: self.seen.pose(n).distance_xy(cube.x, cube.y))
+        return self.move_away(nearest, 'move aside')
+
+    def squeeze_in(self):
+        """No room was made: the grip will touch the fewest cubes it can (see approach)."""
+        _, names = self.ranked_grips(self.seen.pose(self.name))[0]
+        return {'touching': names}
+
+    def ranked_grips(self, cube):
+        """Both hand yaws to grip `cube` with, and the cubes in each one's way, fewest first."""
+        grip_z = cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE + FINGERTIP
+        others = {n: p for n, p in self.task.cubes().items() if n != self.name}
+        return ranked_yaws(cube.x, cube.y, cube.yaw, grip_z - FINGERTIP, others)
+
+    def move_away(self, top, why):
+        """Set cube `top` down on a free spot near the one to pick, as a task of its own."""
         cube = self.seen.pose(self.name)
         goals = [tuple(self.job.to)] if self.job.to else []
         goals += [(self.seen.pose(b).x, self.seen.pose(b).y) for b in self.bases]
@@ -330,13 +379,15 @@ class Moves:
             raise RuntimeError(f'no free spot on the table to set {top} down')
         job = Task(f'{self.job.label}>{top}', top, to=[round(v, 3) for v in spot])
         steps = Steps(job.label, lambda: self.task.snapshot(moves.truth_cube))
-        moves = Moves(self.task, job)
+        # The cube moved away makes no room for itself: making room for blue_3 moved green_3
+        # aside, whose own room needed blue_3 moved aside, and so on, looking and never moving.
+        moves = Moves(self.task, job, aside=False)
         tree = task_tree(moves, steps)
         run_tree(tree)
         self.task.steps.done.extend(steps.done)
         if tree.children[0].status != Status.SUCCESS:
             self.stopped = True
-            raise RuntimeError(f'could not lift {top} off: {steps.why()}')
+            raise RuntimeError(f'could not {why} {top}: {steps.why()}')
         self.moved = top
         return {'moved': top, 'to': job.to}
 
@@ -344,22 +395,22 @@ class Moves:
         return self.stopped
 
     def open_fingers(self):
-        return self.arm.open_fingers()
+        return self.arm.open_fingers(GRIP_OPENING / 2)
 
     def approach(self):
         self.cube = self.seen.pose(self.name)
         if tilt_deg(self.cube.turn) >= FLAT_DEG:
             return self.approach_tilted()
         self.grip_z = self.cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE + FINGERTIP
-        others = self.task.cube_poses(leave_out=[self.name])
-        yaws = free_yaws(self.cube.x, self.cube.y, self.cube.yaw,
-                         self.grip_z - FINGERTIP, others)
-        if not yaws:
-            raise RuntimeError(f'{self.name} has cubes beside it on both axes: the fingers would '
-                               'hit one whichever way they grip it')
-        self.pick_yaw, facts = self.first_that_plans(yaws, self.cube.x, self.cube.y, self.grip_z)
+        # Both ways round, the way with fewest cubes in it first: touching one is allowed
+        # (squeeze in), a way with none is taken if there is one.
+        ranked = self.ranked_grips(self.cube)
+        self.pick_yaw, facts = self.first_that_plans([y for y, _ in ranked], self.cube.x,
+                                                     self.cube.y, self.grip_z)
         self.held_yaw = fold(self.cube.yaw - self.pick_yaw)
-        return {'grip_yaw_deg': round(math.degrees(self.pick_yaw)), **facts}
+        touching = dict(ranked)[self.pick_yaw]
+        return {'grip_yaw_deg': round(math.degrees(self.pick_yaw)),
+                **({'touching': touching} if touching else {}), **facts}
 
     def approach_tilted(self):
         """
@@ -439,13 +490,14 @@ class Moves:
 
     def carry(self):
         # Set the cube down square to panda_link0, the hand turned to miss the cubes there.
-        others = self.task.cube_poses(leave_out=[self.name] + self.bases)
-        yaws = free_yaws(self.x, self.y, -self.held_yaw, self.place_z - FINGERTIP, others)
-        if not yaws:
-            raise RuntimeError(f'({self.x:.3f}, {self.y:.3f}) has cubes beside it on both axes: '
-                               'the fingers would hit one whichever way they set it down')
-        self.place_yaw, facts = self.first_that_plans(yaws, self.x, self.y, self.place_z)
-        return {'place_yaw_deg': round(math.degrees(self.place_yaw)), **facts}
+        others = {n: p for n, p in self.task.cubes().items()
+                  if n != self.name and n not in self.bases}
+        ranked = ranked_yaws(self.x, self.y, -self.held_yaw, self.place_z - FINGERTIP, others)
+        self.place_yaw, facts = self.first_that_plans([y for y, _ in ranked], self.x, self.y,
+                                                      self.place_z)
+        touching = dict(ranked)[self.place_yaw]
+        return {'place_yaw_deg': round(math.degrees(self.place_yaw)),
+                **({'touching': touching} if touching else {}), **facts}
 
     def lower(self):
         return self.arm.move_hand(self.x, self.y, self.place_z, self.place_yaw, linear=True)
@@ -487,7 +539,7 @@ class Moves:
                                   linear=True)
 
     def let_go(self):
-        facts = self.arm.open_fingers()
+        facts = self.arm.open_fingers(GRIP_OPENING / 2)
         self.arm.detach(self.name)
         self.arm.remove_object(self.name)       # still between the fingers until the hand is away
         return facts
@@ -658,6 +710,8 @@ def main():
         with path.with_suffix('.jsonl').open('a') as f:    # saved as it goes, see the end
             f.write(json.dumps(asdict(results[-1])) + '\n')
         print(json.dumps(asdict(results[-1])), flush=True)
+        if args.shape != NONE and results[-1].placed:
+            task.keep.add(job.cube)         # in place: not to be moved out of the way later
         if args.shape != NONE and not results[-1].placed:
             print(f'stopped: {job.label} failed, and the rest of the shape would stand on it',
                   flush=True)
