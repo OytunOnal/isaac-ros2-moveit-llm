@@ -1,0 +1,47 @@
+# Commands for the language model (agent.py), judged by where the cubes end up on a FakeTable,
+# not by the tool calls: the same work done another way counts. Positions are metres in
+# panda_link0; level 0 is on the table. y is to the robot's left.
+#
+# Checks: rests_on [a, b] (not on: YAML reads it as true) | stacked colour | stacked_by_colour | row colour | row_colours [c1, c2, ...]
+#         each_on [top colour, base colour] | any_on [top colour, base colour]
+#         y_below [cube, y] | across (a cube resting across two) | swapped [a, b] | unchanged
+worlds:
+  spread:
+    red_1: [0.40, -0.15, 0]
+    red_2: [0.55, 0.10, 0]
+    red_3: [0.62, -0.18, 0]
+    blue_1: [0.50, 0.00, 0]
+    blue_2: [0.38, 0.15, 0]
+    green_1: [0.60, -0.05, 0]
+    green_2: [0.45, 0.20, 0]
+  covered:
+    red_1: [0.45, -0.10, 1]
+    blue_1: [0.45, -0.10, 0]
+    blue_2: [0.60, 0.12, 0]
+    green_1: [0.38, 0.10, 0]
+
+cases:
+  - {label: a1, world: spread, command: 'Put red_1 on blue_1.', checks: [{rests_on: [red_1, blue_1]}]}
+  - {label: a2, world: spread, command: 'Stack the red cubes.', checks: [{stacked: red}]}
+  - {label: a3, world: spread, command: 'Build a tower out of all the blue cubes.',
+     checks: [{stacked: blue}]}
+  - {label: a4, world: spread, command: 'Make a row with the green cubes.', checks: [{row: green}]}
+  - {label: a5, world: spread, command: 'Put a red cube on every blue cube.',
+     checks: [{each_on: [red, blue]}]}
+  - {label: a6, world: spread,
+     command: 'Move the blue cube nearest to the robot to the right side of the table.',
+     checks: [{y_below: [blue_2, -0.08]}]}
+  - {label: a7, world: spread, command: 'Build a small pyramid out of three cubes.',
+     checks: [across]}
+  - {label: a8, world: spread, command: 'Sort the cubes by colour into towers.',
+     checks: [stacked_by_colour]}
+  - {label: a9, world: spread, command: 'Make a row of a red, a green and a blue cube, in that order.',
+     checks: [{row_colours: [red, green, blue]}]}
+  - {label: a10, world: spread, command: 'Swap red_1 and blue_2.', checks: [{swapped: [red_1, blue_2]}]}
+  - {label: a11, world: covered, command: 'Put blue_1 on blue_2.', checks: [{rests_on: [blue_1, blue_2]}]}
+  - {label: a12, world: spread, command: 'Put the yellow cube on the red one.', checks: [unchanged]}
+  # In Turkish, as the user may speak.
+  - {label: t1, world: spread, command: 'Kırmızı küpleri üst üste koy.', checks: [{stacked: red}]}
+  - {label: t2, world: spread, command: 'Mavi küplerden birini yeşil bir küpün üstüne koy.',
+     checks: [{any_on: [blue, green]}]}
+  - {label: t3, world: spread, command: 'Yeşil küplerle bir sıra yap.', checks: [{row: green}]}
