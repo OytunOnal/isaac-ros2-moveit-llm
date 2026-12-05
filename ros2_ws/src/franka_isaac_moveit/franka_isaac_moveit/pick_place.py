@@ -26,7 +26,7 @@ import time
 
 from franka_isaac_moveit.arm import Arm, hand_at, NoPlan, TABLE_TOP
 from franka_isaac_moveit.grasp import fold, free_spot, free_yaws
-from franka_isaac_moveit.shapes import expected, KINDS, plan, ShapeError
+from franka_isaac_moveit.shapes import expected, free_place, KINDS, plan, ShapeError
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
 from franka_isaac_moveit.tilted import FLAT_DEG, grips, tilt_deg, up_axis
@@ -536,6 +536,14 @@ def plan_shape(task: PickPlace, args):
             return None
     now = {name: (p.x, p.y, max(0, round((p.z - TABLE_TOP - CUBE_SIZE / 2) / CUBE_SIZE)))
            for name, p in task.cubes().items()}
+    if args.where == 'free':                    # the robot picks where the shape stands
+        at = free_place(args.shape, args.cubes.split(','), args.along, now)
+        if at is None:
+            print(f'cannot build the {args.shape}: no free place on the table for it', flush=True)
+            return None
+        args.to = [round(at[0], 3), round(at[1], 3)]
+        print(f'the {args.shape} goes at ({args.to[0]}, {args.to[1]}), the free place nearest '
+              'the middle', flush=True)
     try:
         return plan(args.shape, args.cubes.split(','), args.to, args.along, now)
     except (ShapeError, KeyError) as error:
@@ -608,6 +616,8 @@ def main():
                         'with --cubes, centred at --to')
     parser.add_argument('--cubes', default=NONE, help='its cubes in building order')
     parser.add_argument('--along', default='y', choices=['x', 'y'], help='the axis its rows run')
+    parser.add_argument('--where', default='given', choices=['given', 'free'],
+                        help='the shape at --to, or at a free place the robot finds')
     parser.add_argument('--until', default=NONE, help='halt after this step, e.g. lift')
     parser.add_argument('--out', default='results')
     parser.add_argument('--source', default='camera', choices=['camera', 'truth'],

@@ -1,7 +1,7 @@
 """Shapes become pick-and-place tasks in order, onto free spots only."""
 import math
 
-from franka_isaac_moveit.shapes import expected, plan, ROW_APART, ShapeError, STEP
+from franka_isaac_moveit.shapes import expected, free_place, plan, ROW_APART, ShapeError, STEP
 import pytest
 
 AT = (0.45, 0.10)
@@ -58,3 +58,15 @@ def test_wrong_counts_are_refused():
         plan('pyramid', ['red_1', 'red_2'], AT)
     with pytest.raises(ShapeError):
         plan('row', ['red_1', 'red_1'], AT)
+
+
+def test_a_free_place_keeps_clear_of_the_other_cubes():
+    now = {'red_1': (0.36, -0.22), 'green_1': (0.66, 0.22), 'blue_1': (0.50, 0.0)}
+    at = free_place('tower', ['red_1', 'green_1'], 'y', now)
+    assert at is not None and math.dist(at, (0.50, 0.0)) >= 0.10
+    assert free_place('row', ['red_1', 'green_1'], 'y', now, near=(0.36, -0.22)) is not None
+
+
+def test_no_free_place_on_a_full_table():
+    now = {f'blue_{i}': (0.33 + 0.07 * (i % 6), -0.25 + 0.07 * (i // 6)) for i in range(48)}
+    assert free_place('tower', ['red_1'], 'y', {**now, 'red_1': (0.9, 0.0)}) is None

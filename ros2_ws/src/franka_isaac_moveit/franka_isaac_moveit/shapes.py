@@ -61,6 +61,35 @@ def plan(kind, cubes, at, along='y', cubes_now=None, label='shape'):
     return tasks
 
 
+def free_place(kind, cubes, along, cubes_now, near=(0.50, 0.0), area=((0.33, 0.68), (-0.25, 0.25)),
+               clear=0.10, step=0.01):
+    """
+    Return where the shape can stand, the free place nearest `near`, or None.
+
+    Every spot of the shape must lie in `area` (where a cube can be set down, as grasp.FREE_AREA),
+    the shape must plan (no spot taken), and the cubes that are not part of it must stand `clear`
+    of every spot, leaving the fingers room.
+    """
+    (x_low, x_high), (y_low, y_high) = area
+    others = [xy[:2] for name, xy in cubes_now.items() if name not in cubes]
+    centres = [(x_low + i * step, y_low + j * step)
+               for i in range(round((x_high - x_low) / step) + 1)
+               for j in range(round((y_high - y_low) / step) + 1)]
+    centres.sort(key=lambda c: math.dist(c, near))
+    for at in centres:
+        spots = [xyl[:2] for xyl in expected(kind, cubes, at, along).values()]
+        if not all(x_low <= x <= x_high and y_low <= y <= y_high for x, y in spots):
+            continue
+        if any(math.dist(spot, other) < clear for spot in spots for other in others):
+            continue
+        try:
+            plan(kind, cubes, at, along, cubes_now)
+        except ShapeError:
+            continue
+        return at
+    return None
+
+
 def layout(kind, cubes, at, along='y'):
     """
     Return {cube: goal} in building order; a goal is a table spot (x, y) or the cubes beneath.
