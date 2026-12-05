@@ -86,3 +86,11 @@ def test_a_cube_across_two_known_cubes_has_no_placeholder_under_it():
     shown = names(tracker.update([seen('green', 0.476, 0.2, level=1)]))
     assert shown == {'green_1': ('green', 0.48, 0.2, Z + UP)}
     assert set(tracker.cubes) == {'red_1', 'blue_1', 'green_1'}
+
+
+def test_a_copy_remembered_where_a_cube_is_seen_is_forgotten():
+    tracker = Tracker()
+    tracker.update([seen('red', 0.56, 0.22), seen('red', 0.56, 0.2201)])     # found twice
+    assert set(tracker.cubes) == {'red_1', 'red_2'}
+    shown = names(tracker.update([seen('red', 0.56, 0.22)]))
+    assert set(shown) == {'red_1'} and set(tracker.cubes) == {'red_1'}

@@ -54,7 +54,20 @@ class Tracker:
         for colour in sorted({s.colour for s in seen}):
             shown += self._match(colour, [s for s in seen if s.colour == colour])
         shown += self._placeholders(seen)
+        self._forget_copies(shown)
         return shown
+
+    def _forget_copies(self, shown):
+        """
+        Forget a cube not seen now that stands where a cube of its colour is seen: it is that cube.
+
+        A copy once stayed remembered where its cube stood, and MoveIt and the grip planning
+        took it for a second cube beside it.
+        """
+        for cube in shown:
+            for name in [n for n, c in self.cubes.items() if not c.seen and n != cube.name
+                         and c.colour == cube.colour and distance(c, cube) <= SAME_PLACE]:
+                del self.cubes[name]
 
     def _match(self, colour, seen):
         known = [c for c in self.cubes.values() if c.colour == colour]

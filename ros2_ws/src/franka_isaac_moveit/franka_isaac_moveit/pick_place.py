@@ -274,10 +274,16 @@ class Moves:
             hidden = self.seen.wait_since(needed, cleared)
             facts.update(clearing_s=round(cleared - start, 1),
                          seeing_s=round(time.monotonic() - cleared, 1))
-            if hidden:
-                raise RuntimeError(f'the camera does not see {", ".join(hidden)}')
             self.seen.refresh()                 # the remembered cubes come just after
             self.seen.forget_unheard_since(cleared)     # placeholders for cubes that showed
+            # A cube to stack on may be half covered (the middle of a pyramid's base, under the
+            # first cube across it): the camera does not report it, and its last pose stands, as
+            # the robot has not touched it since. The cube to move must be seen.
+            unseen = [n for n in hidden if n not in self.bases or n not in self.seen.frames()]
+            if unseen:
+                raise RuntimeError(f'the camera does not see {", ".join(unseen)}')
+            if hidden:
+                facts['remembered'] = hidden
             needed = [n for n in needed if n in self.seen.frames()]
             if self.name in self.seen.frames():         # else look_again finds its new name
                 self.truth_cube = self.task.truth_name(self.name)
@@ -523,7 +529,11 @@ def plan_shape(task: PickPlace, args):
         task.arm.move_ready()                   # the arm out of the camera's view
         cleared = time.monotonic()
         task.look_request.publish(Empty())
-        task.seen.wait_since(args.cubes.split(','), cleared)
+        hidden = task.seen.wait_since(args.cubes.split(','), cleared)
+        if hidden:      # a plan of tasks needs no poses but the bases': it went on seeing nothing
+            print(f'cannot build the {args.shape}: the camera does not see {", ".join(hidden)}',
+                  flush=True)
+            return None
     now = {name: (p.x, p.y, max(0, round((p.z - TABLE_TOP - CUBE_SIZE / 2) / CUBE_SIZE)))
            for name, p in task.cubes().items()}
     try:

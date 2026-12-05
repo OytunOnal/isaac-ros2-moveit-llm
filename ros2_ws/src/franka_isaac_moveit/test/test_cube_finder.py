@@ -4,7 +4,8 @@ import math
 import pathlib
 
 import cv2
-from franka_isaac_moveit.cube_finder import find_cubes
+from franka_isaac_moveit.cube_finder import find_cubes, once_each
+from franka_isaac_moveit.pose6d import Seen3d
 import numpy as np
 import pytest
 
@@ -72,3 +73,12 @@ def test_every_visible_cube_within_a_millimetre_and_a_half(frame):
         assert abs(cube.z - z) < (0.002 if level_seen_from_side(frame, x, y) else 0.001)
         assert cube.level == level, (colour, x, y)
         assert yaw_gap(cube.yaw, true_yaw) < math.radians(2), (colour, x, y)
+
+
+def test_a_cube_found_twice_counts_once_keeping_the_fuller_find():
+    def cube(colour, x, pixels):
+        return Seen3d(colour, np.array([x, 0.2, 0.0236]), np.eye(3), 1, pixels)
+    kept = once_each([cube('red', 0.56, 300), cube('red', 0.565, 800), cube('blue', 0.56, 500),
+                      cube('red', 0.62, 700)])
+    assert sorted((c.colour, c.centre[0], c.pixels) for c in kept) == [
+        ('blue', 0.56, 500), ('red', 0.565, 800), ('red', 0.62, 700)]

@@ -7,6 +7,7 @@ which creates /Franka on a low table and /ActionGraph. Safe to run again; it put
     python isaacsim_send.py --file isaac/setup_scene.py
     python isaacsim_send.py --file isaac/setup_scene.py --arg fit_table=no   (leave the table as loaded)
     python isaacsim_send.py --file isaac/setup_scene.py --arg layout=grid9   (see LAYOUTS)
+    python isaacsim_send.py --file isaac/setup_scene.py --arg layout=drop --arg seed=3   (see dropped)
 
 It does nine things:
   1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's joint
@@ -31,6 +32,7 @@ It does nine things:
      as a calibrated camera's would be known; the cubes' poses are for judging only.
 """
 import builtins
+import random
 
 import omni.graph.core as og
 import omni.kit.app
@@ -99,6 +101,11 @@ LAYOUTS = {
             'green_2': ('green', 0.54, -0.05, 5.8, 15, 55, 5),
             'red_3': ('red', 0.49, -0.02, 6.9, 30, 20, 60),
             'blue_3': ('blue', 0.35, 0.20, 0, 30), 'green_3': ('green', 0.65, -0.22, 0, 45)},
+    # Eight cubes of mixed colours along the two sides, the middle of the table left free for
+    # shapes (pick_place shape:=...).
+    'edges': {name: (name.split('_')[0], x, y, 0) for name, (x, y) in zip(
+        ['red_1', 'green_1', 'blue_1', 'red_2', 'green_2', 'blue_2', 'red_3', 'green_3'],
+        [(x, y) for y in (-0.22, 0.22) for x in (0.36, 0.46, 0.56, 0.66)])},
     # A tower of three colours, a tower of two reds, the rest spread out.
     'towers': {'red_1': ('red', 0.40, -0.15, 0), 'blue_1': ('blue', 0.40, -0.15, 1),
                'green_1': ('green', 0.40, -0.15, 2), 'red_2': ('red', 0.55, 0.10, 0),
@@ -248,6 +255,23 @@ def cube_material(stage):
     physics.CreateDynamicFrictionAttr(FRICTION)
     PhysxSchema.PhysxMaterialAPI.Apply(material.GetPrim()).CreateFrictionCombineModeAttr('max')
     return material
+
+
+def dropped(seed, at=(0.50, 0.0), spread=0.03):
+    """
+    Return nine cubes, three of each colour, dropped one after another above `at`.
+
+    Each starts up to `spread` off the spot, higher than the one before, turned and tilted at
+    random, and falls onto the table and the cubes already there; where they come to rest is up
+    to the physics. The same `seed` drops them the same way.
+    """
+    rng = random.Random(seed)
+    names = [f'{colour}_{n}' for n in (1, 2, 3) for colour in ('red', 'green', 'blue')]
+    rng.shuffle(names)
+    return {name: (name.split('_')[0], at[0] + rng.uniform(-spread, spread),
+                   at[1] + rng.uniform(-spread, spread), 0.5 + 1.2 * i,
+                   rng.uniform(0, 90), rng.uniform(-40, 40), rng.uniform(-40, 40))
+            for i, name in enumerate(names)}
 
 
 def place_cubes(stage, layout):
@@ -400,7 +424,11 @@ if stage.GetPrimAtPath(f'{ROBOT}/panda_hand/{RIGHT}').HasAPI(PhysxSchema.PhysxMi
     drive_fingers_one_by_one(stage)
 mirror_finger_targets()
 layout_name = str(layout) if 'layout' in dir() else 'classic'     # noqa: F821  (an --arg)
-cubes = place_cubes(stage, LAYOUTS[layout_name])
+if layout_name == 'drop':
+    drop_seed = int(seed) if 'seed' in dir() else 0                # noqa: F821  (an --arg)
+    cubes = place_cubes(stage, dropped(drop_seed))
+else:
+    cubes = place_cubes(stage, LAYOUTS[layout_name])
 has_bin = add_bin(stage, BINS.get(layout_name))
 add_camera(stage)
 publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for name in cubes]

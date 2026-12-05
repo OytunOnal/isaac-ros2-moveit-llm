@@ -28,6 +28,7 @@ TABLE_TOP = -0.0014         # m in panda_link0, as in arm.py
 FLAT_DEG = 3                # a cube tilted less than this lies flat, turned only about z
 # s after a look request: frames received sooner may have been rendered before the arm had left.
 FRESH_AFTER_S = 0.5
+FRAMES_KEPT = 4             # recent images of each kind kept to pair colour with depth
 
 
 @dataclass
@@ -50,8 +51,28 @@ def find_cubes(rgb, depth, intrinsics, camera_rotation, camera_position):
     the camera's rotation and position are its optical frame (z forward, y down) in panda_link0.
     The faces are found and grouped into cubes by pose6d.find_cubes_3d, tilted cubes included.
     """
-    return [as_seen(cube) for cube in find_cubes_3d(rgb, depth, intrinsics, camera_rotation,
-                                                    camera_position)]
+    found = find_cubes_3d(rgb, depth, intrinsics, camera_rotation, camera_position)
+    return [as_seen(cube) for cube in once_each(found)]
+
+
+def once_each(found):
+    """
+    Keep one of any two cubes of a colour found closer than half a cube: they are one cube.
+
+    Two cubes cannot be that close. Once a cube was named twice in the same spot (how it was
+    found twice is not known: the frame was not kept), and the copy, remembered at that spot,
+    left the fingers no way to grip the cube. The one found from more pixels is kept.
+    """
+    kept = []
+    for cube in sorted(found, key=lambda c: -c.pixels):
+        twin = next((k for k in kept if k.colour == cube.colour
+                     and np.linalg.norm(k.centre - cube.centre) < CUBE_SIZE / 2), None)
+        if twin is None:
+            kept.append(cube)
+        else:
+            print(f'cube_finder: one {cube.colour} cube found twice, '
+                  f'{np.linalg.norm(twin.centre - cube.centre) * 1000:.1f} mm apart', flush=True)
+    return kept
 
 
 def as_seen(cube):
@@ -93,11 +114,25 @@ def main():
                 q, p = t.transform.rotation, t.transform.translation
                 state['camera'] = (rotation_matrix(q.x, q.y, q.z, q.w), np.array([p.x, p.y, p.z]))
 
-    def on_rgb(msg):
-        depth = state.get('depth')
-        if 'camera' not in state or 'k' not in state or depth is None:
-            return
-        if depth.header.stamp != msg.header.stamp:      # colour and depth of the same frame only
+    frames = {'rgb': {}, 'depth': {}}   # recent images by stamp, to pair a frame's two
+
+    def on_image(kind, msg):
+        """
+        Pair a frame's colour and depth images by their stamp, whichever comes first.
+
+        Taking the latest depth image when a colour one came worked while depth came first;
+        after a restart of Isaac colour came first in every frame, and no frame was ever seen.
+        """
+        stamp = (msg.header.stamp.sec, msg.header.stamp.nanosec)
+        frames[kind][stamp] = msg
+        for images in frames.values():
+            for old in sorted(images)[:-FRAMES_KEPT]:
+                del images[old]
+        if stamp in frames['rgb'] and stamp in frames['depth']:
+            look(frames['rgb'].pop(stamp), frames['depth'].pop(stamp))
+
+    def look(msg, depth):
+        if 'camera' not in state or 'k' not in state:
             return
         asked = state.get('asked')
         if asked is None or time.monotonic() < asked + FRESH_AFTER_S:
@@ -126,8 +161,8 @@ def main():
     node.create_subscription(TFMessage, 'isaac_truth_tf', on_truth, 10)
     node.create_subscription(CameraInfo, 'camera/camera_info',
                              lambda m: state.__setitem__('k', np.array(m.k).reshape(3, 3)), 1)
-    node.create_subscription(Image, 'camera/depth', lambda m: state.__setitem__('depth', m), 2)
-    node.create_subscription(Image, 'camera/rgb', on_rgb, 2)
+    node.create_subscription(Image, 'camera/depth', lambda m: on_image('depth', m), 2)
+    node.create_subscription(Image, 'camera/rgb', lambda m: on_image('rgb', m), 2)
     rclpy.spin(node)
 
 
