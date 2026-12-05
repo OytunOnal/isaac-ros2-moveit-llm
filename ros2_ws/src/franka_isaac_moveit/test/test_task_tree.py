@@ -134,3 +134,9 @@ def test_a_neighbour_that_cannot_be_moved_aside_is_squeezed_past():
     tree, done, _ = run(FakeWork(boxed=1, fails={'move aside'}))
     assert [n for n, _ in done[:5]] == ['look', 'clear?', 'room?', 'move aside', 'squeeze in']
     assert tree.children[0].status == Status.SUCCESS
+
+
+def test_a_cube_that_cannot_be_put_back_is_left_and_the_arm_still_goes_to_ready():
+    _, done, _ = run(FakeWork(fails={'lower', 'put_down'}, held=True))
+    assert [n for n, _ in done[-5:]] == ['not held?', 'put down', 'leave it', 'let go', 'to ready']
+    assert done[-1] == ('to ready', 'ok')

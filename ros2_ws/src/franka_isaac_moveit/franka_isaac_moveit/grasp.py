@@ -65,6 +65,14 @@ def in_the_way(cube, x, y, along, across, fingertip_z):
             < FINGER_OUTER + MARGIN)
 
 
+def deepest_cut(x, y, hand_yaw, fingertip_z, others):
+    """Return how deep (m) the fingers at `hand_yaw` would cut into the cubes, 0 if into none."""
+    along = (-math.sin(hand_yaw), math.cos(hand_yaw))
+    across = (math.cos(hand_yaw), math.sin(hand_yaw))
+    others = others.values() if isinstance(others, dict) else others
+    return max([0.0] + [overlap(o, x, y, along, across, fingertip_z) for o in others])
+
+
 def overlap(cube, x, y, along, across, fingertip_z):
     """Return how deep (m) the fingers would cut into `cube`; 0 or less if they miss it."""
     if cube.z + CUBE_SIZE / 2 <= fingertip_z:

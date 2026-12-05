@@ -1,7 +1,8 @@
 """Shapes become pick-and-place tasks in order, onto free spots only."""
 import math
 
-from franka_isaac_moveit.shapes import expected, free_place, plan, ROW_APART, ShapeError, STEP
+from franka_isaac_moveit.shapes import (expected, free_place, plan, ROW_APART, ShapeError,
+                                        STEP, waits_for)
 import pytest
 
 AT = (0.45, 0.10)
@@ -70,3 +71,42 @@ def test_a_free_place_keeps_clear_of_the_other_cubes():
 def test_no_free_place_on_a_full_table():
     now = {f'blue_{i}': (0.33 + 0.07 * (i % 6), -0.25 + 0.07 * (i // 6)) for i in range(48)}
     assert free_place('tower', ['red_1'], 'y', {**now, 'red_1': (0.9, 0.0)}) is None
+
+
+def test_stacks_make_towers_per_colour_side_by_side_a_cell_apart_between_colours():
+    cubes = ['red_1', 'blue_1', 'red_2', 'red_3', 'blue_2', 'green_1']
+    final = expected('stacks', cubes, AT, along='y', height=2)
+    assert final['red_2'][2] == 1 and final['red_3'][2] == 0 and final['blue_2'][2] == 1
+    ys = sorted({round(v[1], 4) for v in final.values()})
+    assert len(ys) == 4                     # red, red, blue, green towers
+    steps = [round(b - a, 4) for a, b in zip(ys, ys[1:])]
+    assert steps == [round(STEP, 4), round(2 * STEP, 4), round(2 * STEP, 4)]
+    tasks = plan('stacks', cubes, AT, height=2)
+    assert {t['cube']: t.get('onto') for t in tasks}['red_2'] == 'red_1'
+
+
+def test_stacks_need_a_height():
+    with pytest.raises(ShapeError, match='height'):
+        plan('stacks', ['red_1'], AT)
+
+
+def test_a_cube_where_the_robot_found_it_takes_more_room_than_one_the_plan_put_down():
+    # 52 mm from a spot: a found cube may be turned and reach over it; one the shape put down
+    # is square and does not (a row's neighbours stand 51 mm apart).
+    now = {'red_1': (0.3, -0.2), 'blue_1': (0.6, -0.2), 'green_9': (0.45, 0.10 + 0.052)}
+    with pytest.raises(ShapeError, match='green_9 is there'):
+        plan('tower', ['red_1', 'blue_1'], AT, cubes_now=now)
+    assert len(plan('row', ['red_1', 'blue_1'], AT, cubes_now={'red_1': (0.3, -0.2),
+                                                               'blue_1': (0.6, -0.2)})) == 2
+
+
+def test_a_cube_waits_for_the_cubes_it_goes_onto_and_for_shape_cubes_on_its_spot():
+    cubes = ['red_1', 'red_2', 'blue_1']
+    now = {'red_1': (0.30, -0.2), 'red_2': (0.60, -0.2), 'blue_1': (0.45, -0.07)}
+    waits = waits_for('stacks', cubes, AT, 'y', now, height=2)
+    # Found far from every spot, a cube waits only for those it goes onto; standing on another's
+    # spot, that one waits for it.
+    assert waits['red_1'] == set() and waits['red_2'] == {'red_1'}
+    spot = expected('stacks', cubes, AT, 'y', 2)['red_1'][:2]
+    waits = waits_for('stacks', cubes, AT, 'y', {**now, 'blue_1': spot}, height=2)
+    assert waits['red_1'] == {'blue_1'}

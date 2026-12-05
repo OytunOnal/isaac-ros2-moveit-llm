@@ -25,8 +25,8 @@ import pathlib
 import time
 
 from franka_isaac_moveit.arm import Arm, hand_at, NoPlan, TABLE_TOP
-from franka_isaac_moveit.grasp import fold, free_spot, GRIP_OPENING, ranked_yaws
-from franka_isaac_moveit.shapes import expected, free_place, KINDS, plan, ShapeError
+from franka_isaac_moveit.grasp import deepest_cut, fold, free_spot, GRIP_OPENING, ranked_yaws
+from franka_isaac_moveit.shapes import expected, free_place, KINDS, plan, ShapeError, waits_for
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
 from franka_isaac_moveit.tilted import FLAT_DEG, grips, tilt_deg, up_axis
@@ -53,6 +53,10 @@ LIFTED_Z = 0.05         # m: the cube must rise at least this far with the hand 
 # m per finger: holding a cube, each finger rests on a face, 25 mm out; with nothing between them
 # they close on to their target, 15 mm (see Arm.close_fingers).
 HOLDING = (CUBE_SIZE / 2 - 0.005, CUBE_SIZE / 2 + 0.005)
+# m: a squeezed grip may cut this far into a cube beside it (a brush, within placing error); a
+# deeper one lands a finger on the cube
+MAX_CUT = 0.002
+CLEAR_Z = 0.30          # m: panda_hand this high is clear of cubes three high
 HAND_FRAME = 'panda_hand'
 CAMERA_FRAME = 'overhead_camera'
 NONE = 'none'           # an unset argument: launch drops empty strings from the command line
@@ -112,6 +116,7 @@ class PickPlace:
             self.cube_moved = arm.node.create_publisher(TFMessage, 'cube_moved', 10)
         self.until = until
         self.keep = set()   # cubes never to move out of the way: a shape's, once in place
+        self.reserved = []  # (x, y) spots of the shape being built: no cube is set aside there
         self.steps = None
 
     def sync_scene(self):
@@ -357,9 +362,21 @@ class Moves:
         return self.move_away(nearest, 'move aside')
 
     def squeeze_in(self):
-        """No room was made: the grip will touch the fewest cubes it can (see approach)."""
-        _, names = self.ranked_grips(self.seen.pose(self.name))[0]
-        return {'touching': names}
+        """
+        No room was made: grip it brushing the cubes beside it, not landing on one.
+
+        Twice a finger came down on top of a cube beside the one squeezed for, and the descent
+        was aborted with the hand low among the cubes; a grip that would cut into a cube is not
+        tried.
+        """
+        cube = self.seen.pose(self.name)
+        yaw, names = self.ranked_grips(cube)[0]
+        others = {n: p for n, p in self.task.cubes().items() if n != self.name}
+        cut = deepest_cut(cube.x, cube.y, yaw, cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE, others)
+        if cut > MAX_CUT:
+            raise RuntimeError(f'boxed in: a finger would land {cut * 1000:.0f} mm onto '
+                               f'{", ".join(names)} either way round')
+        return {'touching': names, 'cut_mm': round(cut * 1000, 1)}
 
     def ranked_grips(self, cube):
         """Both hand yaws to grip `cube` with, and the cubes in each one's way, fewest first."""
@@ -373,7 +390,9 @@ class Moves:
         goals = [tuple(self.job.to)] if self.job.to else []
         goals += [(self.seen.pose(b).x, self.seen.pose(b).y) for b in self.bases]
         spot = free_spot((cube.x, cube.y), self.task.cube_poses(leave_out=[top]),
-                         keep_off=[(cube.x, cube.y)] + goals)
+                         keep_off=[(cube.x, cube.y)] + goals + self.task.reserved
+                         + [(self.seen.pose(k).x, self.seen.pose(k).y) for k in self.task.keep
+                            if k in self.seen.frames()])
         if spot is None:
             self.stopped = True
             raise RuntimeError(f'no free spot on the table to set {top} down')
@@ -538,6 +557,10 @@ class Moves:
         return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z, self.pick_yaw,
                                   linear=True)
 
+    def leave_it(self):
+        """Put down failed: open the fingers where the hand is, rather than stay stuck there."""
+        return {'why': 'could not put it back: left where the hand is'}
+
     def let_go(self):
         facts = self.arm.open_fingers(GRIP_OPENING / 2)
         self.arm.detach(self.name)
@@ -545,12 +568,20 @@ class Moves:
         return facts
 
     def to_ready(self):
-        if self.tilted:     # out of the heap the way it came in: from inside, OMPL found no path
-            frame, _, start, a = self.tilted
-            try:
+        """
+        Go to ready, first straight out from among the cubes.
+
+        Left low with a finger on a cube, the arm was in collision in MoveIt's scene, and no
+        path to ready was planned from there: the robot stayed stuck.
+        """
+        try:
+            if self.tilted:     # back out the way it came in
+                frame, _, start, a = self.tilted
                 self.arm.move_pose(hand_at(start, frame), linear=True, line=a)
-            except RuntimeError:
-                pass
+            elif self.arm.hand_pose().position.z < CLEAR_Z:
+                self.arm.rise(CLEAR_Z - self.arm.hand_pose().position.z)
+        except RuntimeError:
+            pass
         return self.arm.move_ready()
 
 
@@ -586,10 +617,18 @@ def plan_shape(task: PickPlace, args):
             print(f'cannot build the {args.shape}: the camera does not see {", ".join(hidden)}',
                   flush=True)
             return None
-    now = {name: (p.x, p.y, max(0, round((p.z - TABLE_TOP - CUBE_SIZE / 2) / CUBE_SIZE)))
-           for name, p in task.cubes().items()}
+    now = now_of(task)
+    # A cube the arm cannot reach is found now, not at its task with the shape half built: one
+    # dropped 0.27 m from the base had no posture where the line down to it starts.
+    start = FINGERTIP + TIP_CLEARANCE - CUBE_SIZE / 2 + APPROACH
+    out_of_reach = [name for name in args.cubes.split(',') if name in now
+                    and not task.arm.reachable(task.seen.pose(name), start)]
+    if out_of_reach:
+        print(f'cannot build the {args.shape}: the arm cannot reach {", ".join(out_of_reach)}',
+              flush=True)
+        return None
     if args.where == 'free':                    # the robot picks where the shape stands
-        at = free_place(args.shape, args.cubes.split(','), args.along, now)
+        at = free_place(args.shape, args.cubes.split(','), args.along, now, height=args.height)
         if at is None:
             print(f'cannot build the {args.shape}: no free place on the table for it', flush=True)
             return None
@@ -597,10 +636,37 @@ def plan_shape(task: PickPlace, args):
         print(f'the {args.shape} goes at ({args.to[0]}, {args.to[1]}), the free place nearest '
               'the middle', flush=True)
     try:
-        return plan(args.shape, args.cubes.split(','), args.to, args.along, now)
+        return plan(args.shape, args.cubes.split(','), args.to, args.along, now,
+                    height=args.height)
     except (ShapeError, KeyError) as error:
         print(f'cannot build the {args.shape}: {error}', flush=True)
         return None
+
+
+def now_of(task):
+    """Where the robot believes each cube is: (x, y, level), level 0 on the table."""
+    return {name: (p.x, p.y, max(0, round((p.z - TABLE_TOP - CUBE_SIZE / 2) / CUBE_SIZE)))
+            for name, p in task.cubes().items()}
+
+
+def next_job(task, jobs, waits, done):
+    """
+    Return the next task of a shape: the first ready one whose cube has room to be gripped.
+
+    Ready: its cube waits for no cube still to be moved. With none to grip freely, the first.
+
+    In a fixed order, a cube boxed in by cubes of the shape still to come was tried first, and
+    making room for it failed where taking those cubes first would have made it.
+    """
+    ready = [j for j in jobs if waits.get(j.cube, set()) <= done] or jobs
+    for job in ready:
+        cube = task.seen.pose(job.cube)
+        grip_z = cube.z - CUBE_SIZE / 2 + TIP_CLEARANCE
+        others = {n: p for n, p in task.cubes().items() if n != job.cube}
+        if tilt_deg(cube.turn) >= FLAT_DEG or not ranked_yaws(cube.x, cube.y, cube.yaw, grip_z,
+                                                              others)[0][1]:
+            return job
+    return ready[0]
 
 
 def judge_shape(truth: Truth, args):
@@ -608,7 +674,7 @@ def judge_shape(truth: Truth, args):
     cubes = {f: p for f, p in truth.poses().items() if f.split('_')[0] in ('red', 'green', 'blue')}
     spots = []
     for name, (x, y, level) in expected(args.shape, args.cubes.split(','), args.to,
-                                        args.along).items():
+                                        args.along, args.height).items():
         z = TABLE_TOP + CUBE_SIZE / 2 + level * CUBE_SIZE
         same = [p for f, p in cubes.items() if f.split('_')[0] == name.split('_')[0]]
         nearest = min(same, key=lambda p: math.dist((p.x, p.y, p.z), (x, y, z)))
@@ -668,6 +734,7 @@ def main():
                         'with --cubes, centred at --to')
     parser.add_argument('--cubes', default=NONE, help='its cubes in building order')
     parser.add_argument('--along', default='y', choices=['x', 'y'], help='the axis its rows run')
+    parser.add_argument('--height', type=int, default=0, help='cubes a tower of stacks holds')
     parser.add_argument('--where', default='given', choices=['given', 'free'],
                         help='the shape at --to, or at a free place the robot finds')
     parser.add_argument('--until', default=NONE, help='halt after this step, e.g. lift')
@@ -703,10 +770,18 @@ def main():
         if planned is None:
             os._exit(1)
         jobs = [Task(**entry) for entry in planned]
+        final = expected(args.shape, args.cubes.split(','), args.to, args.along, args.height)
+        task.reserved = [spot[:2] for spot in final.values()]
         print('plan: ' + '; '.join(f'{j.cube} {j.goal()}' for j in jobs), flush=True)
     results = []
-    for job in jobs:
+    waits = waits_for(args.shape, args.cubes.split(','), args.to, args.along, now_of(task),
+                      args.height) if args.shape != NONE else {}
+    done = set()
+    while jobs:
+        job = next_job(task, jobs, waits, done) if args.shape != NONE else jobs[0]
+        jobs.remove(job)
         results.append(task.run(job))
+        done.add(job.cube)
         with path.with_suffix('.jsonl').open('a') as f:    # saved as it goes, see the end
             f.write(json.dumps(asdict(results[-1])) + '\n')
         print(json.dumps(asdict(results[-1])), flush=True)

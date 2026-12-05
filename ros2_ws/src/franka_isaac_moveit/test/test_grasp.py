@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import math
 
-from franka_isaac_moveit.grasp import free_yaws, ranked_yaws
+from franka_isaac_moveit.grasp import deepest_cut, free_yaws, ranked_yaws
 
 Z = 0.0236              # a cube on the table
 TIPS = 0.014            # fingertips 15 mm above the table, gripping a cube on it
@@ -85,3 +85,10 @@ def test_a_way_brushing_two_cubes_beats_one_landing_on_a_cube():
     brush = 0.0595 + 0.025 + 0.003
     around = {'a': Cube(0.5, brush), 'b': Cube(0.5, -brush), 'c': Cube(0.5 + 0.0595 + 0.010, 0.0)}
     assert ranked_yaws(0.5, 0.0, 0.0, TIPS, around) == [(0.0, ['a', 'b']), (math.pi / 2, ['c'])]
+
+
+def test_how_deep_the_fingers_cut_brushing_is_no_cut():
+    brushed = [Cube(0.5, 0.0595 + 0.025 + 0.003)]           # 3 mm clear of a finger
+    landed = [Cube(0.5, 0.0595 + 0.025 - 0.010)]            # 10 mm under a finger
+    assert deepest_cut(0.5, 0.0, 0.0, TIPS, brushed) == 0.0
+    assert math.isclose(deepest_cut(0.5, 0.0, 0.0, TIPS, landed), 0.010)

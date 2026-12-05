@@ -26,7 +26,8 @@ One pick-and-place task as a behaviour tree (py_trees).
     └── → recover               only if a step above failed
         ├── ? put down if held
         │   ├── not held?
-        │   └── put down        where it was picked from
+        │   ├── put down        where it was picked from
+        │   └── leave it        no way back there: the fingers open where the hand is
         ├── let go
         └── to ready
 
@@ -147,6 +148,7 @@ def task_tree(work, steps):
     put_down_if_held = py_trees.composites.Selector('put down if held', memory=True, children=[
         Check('not held?', work.not_held, steps),
         act('put down'),
+        act('leave it'),        # a cube held where it cannot be put back: open there, not stay
     ])
     recover = py_trees.composites.Sequence('recover', memory=True, children=[
         put_down_if_held, act('let go'), act('to ready'),

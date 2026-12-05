@@ -203,6 +203,14 @@ class Arm:
                     return None
         return line
 
+    def rise(self, dz):
+        """Move the hand straight up by `dz`, turned as it is."""
+        goal = PoseStamped()
+        goal.header.frame_id = BASE
+        goal.pose = copy.deepcopy(self.hand_pose())
+        goal.pose.position.z += dz
+        return self.move_pose(goal, linear=True)
+
     def move_ready(self):
         self.arm.set_start_state_to_current_state()
         self.arm.set_goal_state(configuration_name='ready')
@@ -274,6 +282,18 @@ class Arm:
         clear = ' clear of the scene' if avoid_collisions else ''
         raise NoPlan(f'none of {len(postures)} arm postures at ({p.x:.3f}, {p.y:.3f}, '
                      f'{p.z:.3f}) has a straight line{clear} to the grip')
+
+    def reachable(self, cube, above_centre):
+        """
+        Whether the hand, pointing down `above_centre` over a cube's centre, has an arm posture.
+
+        Either way round (the cube's yaw or a quarter turn); a tilted cube by the hand pointing
+        down too, as a first check of where it is, not of its tilted grips.
+        """
+        for yaw in (cube.yaw, cube.yaw + math.pi / 2):
+            if self.postures_for(hand_down(cube.x, cube.y, cube.z + above_centre, yaw), READY):
+                return True
+        return False
 
     def limit_margin(self, joints):
         """Return how close (rad) the nearest of these joint angles is to its limit."""

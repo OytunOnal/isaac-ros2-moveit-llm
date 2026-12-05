@@ -8,6 +8,8 @@ stands (`at`, its centre on the table) and the axis its rows run along:
     tower     c / b / a         each on the one before
     pyramid   3 + 2 + 1 or 2 + 1: a row, then each cube across two below it
     sort      a row per colour (the colour is the name's start: red_2 is red), rows apart
+    stacks    towers per colour, at most `height` cubes each, side by side in one row; a cell
+              left empty between colours
 
 plan() turns a shape into tasks in pick_place's form ({label, cube, to} or {label, cube, onto}),
 checking that every spot is free when its cube goes down: the robot's cubes are moved in order in
@@ -22,23 +24,29 @@ STEP = CUBE_SIZE + GAP
 # m between the rows of `sort`. A cube set down in a row has the fingers across the row, reaching
 # 68.5 mm from its centre (grasp.py); the next row's cubes must stay clear of them.
 ROW_APART = 0.10
-KINDS = ('row', 'tower', 'pyramid', 'sort')
+APART = CUBE_SIZE * math.sqrt(2) + 0.005    # m: two cubes turned any way this far apart miss
+KINDS = ('row', 'tower', 'pyramid', 'sort', 'stacks')
 
 
 class ShapeError(ValueError):
     """The shape cannot be built as asked: wrong number of cubes, or a spot taken."""
 
 
-def plan(kind, cubes, at, along='y', cubes_now=None, label='shape'):
+def plan(kind, cubes, at, along='y', cubes_now=None, label='shape', height=None):
     """
     Return the tasks that build the shape, in order, as dicts for pick_place.Task.
 
     `cubes_now` maps every cube the robot knows to where it is now: (x, y) on the table or
     (x, y, level), level 0 on the table. A spot is taken by a cube there at its level or above
     (not one beneath, which a cube may go onto) that is not moved away first: ShapeError.
+
+    A cube where the robot found it may be turned any way, and reaches up to 35 mm from its
+    centre: it takes a spot closer than APART. A cube the plan has put down is square to the
+    shape, and takes one closer than a cube. Counting every cube as square, a spot 52 mm from a
+    turned cube was taken as free, and the cube set down there landed on its corner.
     """
-    goals = layout(kind, cubes, at, along)
-    where = {name: (*xy[:2], xy[2] if len(xy) > 2 else 0)
+    goals = layout(kind, cubes, at, along, height)
+    where = {name: (*xy[:2], xy[2] if len(xy) > 2 else 0, False)
              for name, xy in (cubes_now or {}).items()}
     tasks = []
     for number, (cube, goal) in enumerate(goals.items(), start=1):
@@ -50,19 +58,36 @@ def plan(kind, cubes, at, along='y', cubes_now=None, label='shape'):
         else:
             task['to'] = [round(goal[0], 4), round(goal[1], 4)]
             spot, level = goal, 0
-        in_the_way = [name for name, (x, y, at_level) in where.items()
+        in_the_way = [name for name, (x, y, at_level, square) in where.items()
                       if name != cube and at_level >= level
-                      and math.dist((x, y), spot) < CUBE_SIZE]
+                      and math.dist((x, y), spot) < (CUBE_SIZE if square else APART)]
         if in_the_way:
             raise ShapeError(f'{cube} cannot go to ({spot[0]:.3f}, {spot[1]:.3f}): '
                              f'{", ".join(sorted(in_the_way))} is there')
-        where[cube] = (*spot, level)
+        where[cube] = (*spot, level, True)
         tasks.append(task)
     return tasks
 
 
+def waits_for(kind, cubes, at, along='y', cubes_now=None, height=None):
+    """
+    Return, for every cube of the shape, the cubes of the shape that must be moved before it.
+
+    The cubes it goes onto, and the cubes of the shape standing where it goes (found there, so
+    turned any way: closer than APART). With these kept, the cubes may go down in any order,
+    not only plan()'s: the one free to grip now first.
+    """
+    goals = layout(kind, cubes, at, along, height)
+    final = expected(kind, cubes, at, along, height)
+    now = {name: xy[:2] for name, xy in (cubes_now or {}).items() if name in goals}
+    return {cube: (set(goal) if isinstance(goal, list) else set())
+            | {other for other, xy in now.items()
+               if other != cube and math.dist(xy, final[cube][:2]) < APART}
+            for cube, goal in goals.items()}
+
+
 def free_place(kind, cubes, along, cubes_now, near=(0.50, 0.0), area=((0.33, 0.68), (-0.25, 0.25)),
-               clear=0.10, step=0.01):
+               clear=0.10, step=0.01, height=None):
     """
     Return where the shape can stand, the free place nearest `near`, or None.
 
@@ -77,20 +102,20 @@ def free_place(kind, cubes, along, cubes_now, near=(0.50, 0.0), area=((0.33, 0.6
                for j in range(round((y_high - y_low) / step) + 1)]
     centres.sort(key=lambda c: math.dist(c, near))
     for at in centres:
-        spots = [xyl[:2] for xyl in expected(kind, cubes, at, along).values()]
+        spots = [xyl[:2] for xyl in expected(kind, cubes, at, along, height).values()]
         if not all(x_low <= x <= x_high and y_low <= y <= y_high for x, y in spots):
             continue
         if any(math.dist(spot, other) < clear for spot in spots for other in others):
             continue
         try:
-            plan(kind, cubes, at, along, cubes_now)
+            plan(kind, cubes, at, along, cubes_now, height=height)
         except ShapeError:
             continue
         return at
     return None
 
 
-def layout(kind, cubes, at, along='y'):
+def layout(kind, cubes, at, along='y', height=None):
     """
     Return {cube: goal} in building order; a goal is a table spot (x, y) or the cubes beneath.
 
@@ -129,12 +154,31 @@ def layout(kind, cubes, at, along='y'):
             members = [c for c in cubes if colour(c) == name]
             goals.update(zip(members, spots(len(members), row_at, along)))
         return goals
+    if kind == 'stacks':
+        if not height or height < 1:
+            raise ShapeError('stacks need a height: how many cubes a tower holds')
+        towers = []         # (colour, cubes bottom up), colour by colour in first-named order
+        for name in dict.fromkeys(colour(c) for c in cubes):
+            members = [c for c in cubes if colour(c) == name]
+            towers += [(name, members[i:i + height]) for i in range(0, len(members), height)]
+        cells, last = [], None      # a cell per tower, and an empty one between colours
+        for name, _ in towers:
+            if last is not None and name != last:
+                cells.append(None)
+            cells.append(name)
+            last = name
+        places = iter(spot for spot, cell in zip(spots(len(cells), at, along), cells) if cell)
+        goals = {}
+        for (_, members), place in zip(towers, places):
+            goals[members[0]] = place
+            goals.update({c: [below_c] for below_c, c in zip(members, members[1:])})
+        return goals
     raise ShapeError(f'no shape called {kind}: {", ".join(KINDS)}')
 
 
-def expected(kind, cubes, at, along='y'):
+def expected(kind, cubes, at, along='y', height=None):
     """Return {cube: (x, y, level)}: where each cube stands once the shape is built."""
-    goals = layout(kind, cubes, at, along)
+    goals = layout(kind, cubes, at, along, height)
     final = {}
     for cube, goal in goals.items():
         if isinstance(goal, list):
