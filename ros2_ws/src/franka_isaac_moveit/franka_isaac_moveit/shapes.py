@@ -17,7 +17,7 @@ by Isaac's truth once it is built.
 import math
 
 CUBE_SIZE = 0.05
-GAP = 0.005             # m between neighbours: placing is good to ~1.5 mm, so none is pushed
+GAP = 0.001             # m between neighbours: placing was within 1 mm in the pyramid
 STEP = CUBE_SIZE + GAP
 # m between the rows of `sort`. A cube set down in a row has the fingers across the row, reaching
 # 68.5 mm from its centre (grasp.py); the next row's cubes must stay clear of them.
