@@ -257,13 +257,14 @@ def cube_material(stage):
     return material
 
 
-def dropped(seed, at=(0.50, 0.0), spread=0.03):
+def dropped(seed, at=(0.50, 0.0), spread=0.08):
     """
     Return nine cubes, three of each colour, dropped one after another above `at`.
 
     Each starts up to `spread` off the spot, higher than the one before, turned and tilted at
     random, and falls onto the table and the cubes already there; where they come to rest is up
-    to the physics. The same `seed` drops them the same way.
+    to the physics. The same `seed` drops them the same way. Spread 3 cm, they piled into
+    clusters of cubes 50 to 80 mm apart, each boxing the others in for the fingers.
     """
     rng = random.Random(seed)
     names = [f'{colour}_{n}' for n in (1, 2, 3) for colour in ('red', 'green', 'blue')]

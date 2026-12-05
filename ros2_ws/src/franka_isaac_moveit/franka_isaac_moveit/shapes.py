@@ -92,26 +92,30 @@ def free_place(kind, cubes, along, cubes_now, near=(0.50, 0.0), area=((0.33, 0.6
     Return where the shape can stand, the free place nearest `near`, or None.
 
     Every spot of the shape must lie in `area` (where a cube can be set down, as grasp.FREE_AREA),
-    the shape must plan (no spot taken), and the cubes that are not part of it must stand `clear`
-    of every spot, leaving the fingers room.
+    the shape must plan (no spot taken), and the cubes must stand `clear` of every spot, leaving
+    the fingers room: first every cube, then, with no such place, only those not in the shape.
+    Kept clear of the others only, a shape was put in among its own cubes still to be moved,
+    and the first of them boxed in the next.
     """
     (x_low, x_high), (y_low, y_high) = area
-    others = [xy[:2] for name, xy in cubes_now.items() if name not in cubes]
     centres = [(x_low + i * step, y_low + j * step)
                for i in range(round((x_high - x_low) / step) + 1)
                for j in range(round((y_high - y_low) / step) + 1)]
     centres.sort(key=lambda c: math.dist(c, near))
-    for at in centres:
-        spots = [xyl[:2] for xyl in expected(kind, cubes, at, along, height).values()]
-        if not all(x_low <= x <= x_high and y_low <= y <= y_high for x, y in spots):
-            continue
-        if any(math.dist(spot, other) < clear for spot in spots for other in others):
-            continue
-        try:
-            plan(kind, cubes, at, along, cubes_now, height=height)
-        except ShapeError:
-            continue
-        return at
+    everyone = [xy[:2] for xy in cubes_now.values()]
+    not_in_it = [xy[:2] for name, xy in cubes_now.items() if name not in cubes]
+    for others in (everyone, not_in_it):
+        for at in centres:
+            spots = [xyl[:2] for xyl in expected(kind, cubes, at, along, height).values()]
+            if not all(x_low <= x <= x_high and y_low <= y <= y_high for x, y in spots):
+                continue
+            if any(math.dist(spot, other) < clear for spot in spots for other in others):
+                continue
+            try:
+                plan(kind, cubes, at, along, cubes_now, height=height)
+            except ShapeError:
+                continue
+            return at
     return None
 
 

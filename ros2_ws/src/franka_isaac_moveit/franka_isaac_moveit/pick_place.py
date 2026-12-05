@@ -54,7 +54,8 @@ LIFTED_Z = 0.05         # m: the cube must rise at least this far with the hand 
 # they close on to their target, 15 mm (see Arm.close_fingers).
 HOLDING = (CUBE_SIZE / 2 - 0.005, CUBE_SIZE / 2 + 0.005)
 # m: a squeezed grip may cut this far into a cube beside it (a brush, within placing error); a
-# deeper one lands a finger on the cube
+# deeper one lands a finger on the cube. Tried at 5 mm: a finger 4.1 mm onto a cube's edge did
+# not push it aside, and the descent was aborted 24 mm short.
 MAX_CUT = 0.002
 CLEAR_Z = 0.30          # m: panda_hand this high is clear of cubes three high
 HAND_FRAME = 'panda_hand'

@@ -110,3 +110,10 @@ def test_a_cube_waits_for_the_cubes_it_goes_onto_and_for_shape_cubes_on_its_spot
     spot = expected('stacks', cubes, AT, 'y', 2)['red_1'][:2]
     waits = waits_for('stacks', cubes, AT, 'y', {**now, 'blue_1': spot}, height=2)
     assert waits['red_1'] == {'blue_1'}
+
+
+def test_a_free_place_keeps_clear_of_the_shape_s_own_cubes_too_when_it_can():
+    now = {'red_1': (0.50, 0.0), 'green_1': (0.50, 0.06)}
+    at = free_place('row', ['red_1', 'green_1'], 'y', now)
+    assert all(math.dist(spot[:2], xy) >= 0.10 for spot in
+               expected('row', ['red_1', 'green_1'], at, 'y').values() for xy in now.values())
