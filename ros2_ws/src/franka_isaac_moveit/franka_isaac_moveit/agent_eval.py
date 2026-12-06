@@ -95,6 +95,9 @@ def check(item, cubes, before):
     if kind == 'y_below':
         name, y = value
         return cubes[name][1] <= y
+    if kind == 'y_above':
+        name, y = value
+        return cubes[name][1] >= y
     if kind == 'across':
         return any(level == 1 and sum(
             1 for b, (bx, by, bl) in cubes.items()

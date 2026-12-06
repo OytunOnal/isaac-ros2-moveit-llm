@@ -30,15 +30,22 @@ MODEL = os.environ.get('AGENT_MODEL', 'qwen3.5:4b')
 # Not OLLAMA_HOST: that is the server's own listening address (0.0.0.0 here), not a URL.
 HOST = os.environ.get('AGENT_OLLAMA_URL', 'http://127.0.0.1:11434')
 MAX_CALLS = 12          # tool calls in one command, at most: a model going round in circles stops
+THINK = os.environ.get('AGENT_THINK', '') == '1'    # let the model reason before it answers
 CUBE_SIZE = 0.05
 AREA = ((0.33, 0.68), (-0.25, 0.25))     # m, where a cube can be set down (grasp.FREE_AREA)
 
 SYSTEM = f"""You control a robot arm that moves 5 cm cubes on a table, by calling tools.
-Coordinates are metres in the robot's frame: x is forward from the robot (cubes can be set down
-at x {AREA[0][0]} to {AREA[0][1]}), y is sideways (y {AREA[1][0]} to {AREA[1][1]}): the LEFT
-side is positive y, the RIGHT side is negative y. Near the robot is small x, far is large x.
-Cubes are named by colour: red_1, blue_2... A cube called unknown_N lies under another cube and
-its colour is not known until the cube on it is moved.
+Coordinates are metres in the robot's frame: x points forward from the robot's base (cubes can
+be set down at x {AREA[0][0]} to {AREA[0][1]}) and y points to the robot's own left (y
+{AREA[1][0]} to {AREA[1][1]}). The user stands across the table, facing the robot. The user
+does not know the cubes' names: they describe cubes by colour and where they are, and you pick
+the cube that fits from what see lists. Place words are from the user's view unless they say
+"your" or "the robot's":
+- the user's left is negative y, the user's right is positive y;
+- near the user is large x, near the robot is small x, the middle is around x 0.5, y 0;
+- "your left" or "the robot's left" is positive y, "your right" negative y.
+To move a cube to a side, give x and y there (e.g. the user's left: y -0.2). Cubes are named by colour: red_1, blue_2... A cube called unknown_N lies under
+another cube and its colour is not known until the cube on it is moved.
 
 Rules:
 - Call see first, and use only the cube names it lists.
@@ -89,7 +96,7 @@ TOOLS = [
 def chat(messages, tools=TOOLS, model=MODEL, host=HOST, timeout_s=180):
     """Send the conversation to Ollama; return its reply message and the seconds it took."""
     body = json.dumps({'model': model, 'messages': messages, 'tools': tools, 'stream': False,
-                       'think': False, 'options': {'temperature': 0}}).encode()
+                       'think': THINK, 'options': {'temperature': 0}}).encode()
     request = urllib.request.Request(f'{host}/api/chat', body,
                                      {'Content-Type': 'application/json'})
     start = time.monotonic()
