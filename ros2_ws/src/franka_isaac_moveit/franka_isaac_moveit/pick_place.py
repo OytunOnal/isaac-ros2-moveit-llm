@@ -608,16 +608,14 @@ def judge(task, target, bottom_z, rise, final: Pose, base_moved, seconds, failur
 
 
 def plan_shape(task: PickPlace, args):
-    """Plan the shape asked for from where the robot sees the cubes now; None if it cannot."""
+    """Plan the shape from where the robot sees the cubes now; raise ShapeError if it cannot."""
     if task.camera:
         task.arm.move_ready()                   # the arm out of the camera's view
         cleared = time.monotonic()
         task.look_request.publish(Empty())
         hidden = task.seen.wait_since(args.cubes.split(','), cleared)
         if hidden:      # a plan of tasks needs no poses but the bases': it went on seeing nothing
-            print(f'cannot build the {args.shape}: the camera does not see {", ".join(hidden)}',
-                  flush=True)
-            return None
+            raise ShapeError(f'the camera does not see {", ".join(hidden)}')
     now = now_of(task)
     # A cube the arm cannot reach is found now, not at its task with the shape half built: one
     # dropped 0.27 m from the base had no posture where the line down to it starts.
@@ -625,23 +623,56 @@ def plan_shape(task: PickPlace, args):
     out_of_reach = [name for name in args.cubes.split(',') if name in now
                     and not task.arm.reachable(task.seen.pose(name), start)]
     if out_of_reach:
-        print(f'cannot build the {args.shape}: the arm cannot reach {", ".join(out_of_reach)}',
-              flush=True)
-        return None
+        raise ShapeError(f'the arm cannot reach {", ".join(out_of_reach)}')
     if args.where == 'free':                    # the robot picks where the shape stands
         at = free_place(args.shape, args.cubes.split(','), args.along, now, height=args.height)
         if at is None:
-            print(f'cannot build the {args.shape}: no free place on the table for it', flush=True)
-            return None
+            raise ShapeError('no free place on the table for it')
         args.to = [round(at[0], 3), round(at[1], 3)]
         print(f'the {args.shape} goes at ({args.to[0]}, {args.to[1]}), the free place nearest '
               'the middle', flush=True)
     try:
         return plan(args.shape, args.cubes.split(','), args.to, args.along, now,
                     height=args.height)
-    except (ShapeError, KeyError) as error:
-        print(f'cannot build the {args.shape}: {error}', flush=True)
-        return None
+    except KeyError as error:
+        raise ShapeError(f'no cube called {error}') from None
+
+
+def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None):
+    """
+    Plan the shape, build it cube by cube, and judge it; return (built, results, spots, why).
+
+    The cubes go down in any order their waits allow, the one free to grip first, and building
+    stops at the first task that fails (`why`: its reason, as the robot knows it). `built` and
+    `spots` are by Isaac's truth, for the record; each task's result goes to `record` as it ends.
+    """
+    try:
+        planned = plan_shape(task, args)
+    except ShapeError as error:
+        return False, [], [], f'cannot build the {args.shape}: {error}'
+    jobs = [Task(**entry) for entry in planned]
+    final = expected(args.shape, args.cubes.split(','), args.to, args.along, args.height)
+    task.reserved = [spot[:2] for spot in final.values()]
+    print('plan: ' + '; '.join(f'{j.cube} {j.goal()}' for j in jobs), flush=True)
+    waits = waits_for(args.shape, args.cubes.split(','), args.to, args.along, now_of(task),
+                      args.height)
+    results, done, why = [], set(), ''
+    while jobs:
+        job = next_job(task, jobs, waits, done)
+        jobs.remove(job)
+        results.append(task.run(job))
+        record(results[-1])
+        done.add(job.cube)
+        if results[-1].error:       # the robot's own verdict: its tree failed
+            why = f'{job.cube} {job.goal()} failed at {results[-1].failed_at}: {results[-1].error}'
+            print(f'stopped: {job.label} failed, and the rest of the shape would stand on it',
+                  flush=True)
+            break
+        task.keep.add(job.cube)     # in place: not to be moved out of the way later
+    task.keep.clear()
+    task.reserved = []
+    spots = judge_shape(truth, args)
+    return all(s['there'] for s in spots), results, spots, why
 
 
 def now_of(task):
@@ -766,40 +797,25 @@ def main():
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f'pick_place-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
-    if args.shape != NONE:
-        planned = plan_shape(task, args)
-        if planned is None:
-            os._exit(1)
-        jobs = [Task(**entry) for entry in planned]
-        final = expected(args.shape, args.cubes.split(','), args.to, args.along, args.height)
-        task.reserved = [spot[:2] for spot in final.values()]
-        print('plan: ' + '; '.join(f'{j.cube} {j.goal()}' for j in jobs), flush=True)
-    results = []
-    waits = waits_for(args.shape, args.cubes.split(','), args.to, args.along, now_of(task),
-                      args.height) if args.shape != NONE else {}
-    done = set()
-    while jobs:
-        job = next_job(task, jobs, waits, done) if args.shape != NONE else jobs[0]
-        jobs.remove(job)
-        results.append(task.run(job))
-        done.add(job.cube)
+
+    def record(result):
         with path.with_suffix('.jsonl').open('a') as f:    # saved as it goes, see the end
-            f.write(json.dumps(asdict(results[-1])) + '\n')
-        print(json.dumps(asdict(results[-1])), flush=True)
-        if args.shape != NONE and results[-1].placed:
-            task.keep.add(job.cube)         # in place: not to be moved out of the way later
-        if args.shape != NONE and not results[-1].placed:
-            print(f'stopped: {job.label} failed, and the rest of the shape would stand on it',
-                  flush=True)
-            break
-    source = args.tasks if args.tasks != NONE else 'single task'
-    text = summary(results, source)
+            f.write(json.dumps(asdict(result)) + '\n')
+        print(json.dumps(asdict(result)), flush=True)
+
     if args.shape != NONE:
-        spots = judge_shape(truth, args)
-        built = all(s['there'] for s in spots)
+        built, results, spots, why = build_shape(task, truth, args, record)
+        if why:
+            print(why, flush=True)
         source = f'{args.shape} of {args.cubes} at ({args.to[0]}, {args.to[1]})'
         text = summary(results, source) + shape_table(spots, built)
         print(json.dumps({'shape': args.shape, 'built': built, 'spots': spots}), flush=True)
+    else:
+        results = []
+        for job in jobs:
+            results.append(task.run(job))
+            record(results[-1])
+        text = summary(results, args.tasks if args.tasks != NONE else 'single task')
     path.with_suffix('.md').write_text(text)
     print(f'Wrote {path}.jsonl and .md', flush=True)
     # MoveItPy crashes the process while it is torn down (segfault, after the work is done and
