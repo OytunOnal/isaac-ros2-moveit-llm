@@ -1,7 +1,7 @@
 """
 A language model that turns what the user asks into the robot's moves, through tools.
 
-The model (a local one, served by Ollama) never moves the arm itself. It calls tools:
+The model (Claude, through the Anthropic API) never moves the arm itself. It calls tools:
 
     see()                                   the cubes on the table, as the robot believes
     move(cube, onto | x, y)                 one cube onto one or two cubes, or to a table spot
@@ -11,7 +11,11 @@ The model (a local one, served by Ollama) never moves the arm itself. It calls t
 Each tool answers in a line of text: what was done, or why it could not be ("red_2 is boxed
 in..."). The model reads it and goes on, tries another way, or tells the user. Who carries the
 tools out is the `table`: FakeTable here, which only keeps cube positions (to measure the model
-without the robot), or the robot.
+without the robot), or the robot (agent_robot.py).
+
+Credentials come from the environment, as the SDK finds them: an `ant auth login` sign-in, or
+ANTHROPIC_API_KEY. A local model (qwen3.5:4b on Ollama) was tried first: 14 of 18 commands at
+best, mixing up the user's left and right and swapping cubes by stacking them.
 
     python3 -m franka_isaac_moveit.agent "put the red cubes in a tower"     (with FakeTable)
 """
@@ -21,16 +25,13 @@ import os
 import sys
 import time
 from types import SimpleNamespace
-import urllib.request
 
+import anthropic
 from franka_isaac_moveit import grasp, shapes
 
-MODEL = os.environ.get('AGENT_MODEL', 'qwen3.5:4b')
-# Ollama runs on Windows; from WSL it is reached at the Windows host's address, not localhost.
-# Not OLLAMA_HOST: that is the server's own listening address (0.0.0.0 here), not a URL.
-HOST = os.environ.get('AGENT_OLLAMA_URL', 'http://127.0.0.1:11434')
+MODEL = os.environ.get('AGENT_MODEL', 'claude-opus-5-5')
+EFFORT = os.environ.get('AGENT_EFFORT', 'medium')    # how hard the model thinks (it always does)
 MAX_CALLS = 12          # tool calls in one command, at most: a model going round in circles stops
-THINK = os.environ.get('AGENT_THINK', '') == '1'    # let the model reason before it answers
 CUBE_SIZE = 0.05
 AREA = ((0.33, 0.68), (-0.25, 0.25))     # m, where a cube can be set down (grasp.FREE_AREA)
 
@@ -40,91 +41,79 @@ be set down at x {AREA[0][0]} to {AREA[0][1]}) and y points to the robot's own l
 {AREA[1][0]} to {AREA[1][1]}). The user stands across the table, facing the robot. The user
 does not know the cubes' names: they describe cubes by colour and where they are, and you pick
 the cube that fits from what see lists. Place words are from the user's view unless they say
-"your" or "the robot's":
-- the user's left is negative y, the user's right is positive y;
-- near the user is large x, near the robot is small x, the middle is around x 0.5, y 0;
-- "your left" or "the robot's left" is positive y, "your right" negative y.
-To move a cube to a side, give x and y there (e.g. the user's left: y -0.2).
+"your" or "the robot's": the user's left is negative y and their right positive y; near the user
+is large x, near the robot small x; the robot's own left is positive y.
 Cubes are named by colour: red_1, blue_2... A cube called unknown_N lies under another cube
 and its colour is not known until the cube on it is moved.
 
-Rules:
-- Call see first, and use only the cube names it lists.
-- For several cubes in a pattern (a row, a tower, a pyramid, rows or towers sorted by colour)
-  call build once with the cubes in the order asked; leave x and y out and the robot finds a
-  free place. Example: "stack the red cubes" -> build(shape="tower",
-  cubes=["red_1", "red_2", "red_3"]). "A row of red, green, blue" -> build(shape="row",
-  cubes=[a red one, a green one, a blue one]). "Sort into towers by colour" -> build(
-  shape="stacks", cubes=[every cube], height=the most cubes of one colour).
-- For one cube, call move.
-- If a tool answers that it could not do something, read why and try another way (other cubes
-  of the same colour, another order, another place), or stop and say why. Never repeat a call
-  that failed.
-- A tool answering "done" did it: do not do it again. When the request is done, stop calling
-  tools and answer the user in one or two plain sentences."""
+Call see first and use only the names it lists. For several cubes in a pattern (a row, a tower,
+a pyramid, rows or towers by colour) call build once with the cubes in the order asked, leaving
+x and y out so the robot finds a free place; for a single cube, call move. A tool's answer says
+whether it was done or why not: when it could not, try another way (another cube of the colour,
+another order or place) or stop and say why. The robot is slow, so do not repeat what is done.
+When the request is done, answer the user in one or two plain sentences, in their language."""
 
 TOOLS = [
-    {'type': 'function', 'function': {
-        'name': 'see',
-        'description': 'List the cubes on the table: name, colour, x, y, level (0 on the table, '
-                       '1 on one cube...), and whether tilted.',
-        'parameters': {'type': 'object', 'properties': {}}}},
-    {'type': 'function', 'function': {
-        'name': 'move',
-        'description': 'Move one cube onto another cube (onto), across two cubes (onto with two '
-                       'names), or to a free spot on the table (x and y).',
-        'parameters': {'type': 'object', 'properties': {
-            'cube': {'type': 'string', 'description': 'the cube to move'},
-            'onto': {'type': 'array', 'items': {'type': 'string'},
-                     'description': 'one or two cubes to put it on'},
-            'x': {'type': 'number'}, 'y': {'type': 'number'}},
-            'required': ['cube']}}},
-    {'type': 'function', 'function': {
-        'name': 'build',
-        'description': 'Build a shape from cubes, in the order given (bottom first). row: side '
-                       'by side. tower: each on the one before. pyramid: 3 or 6 cubes. sort: a '
-                       'row per colour. stacks: towers per colour, height cubes each.',
-        'parameters': {'type': 'object', 'properties': {
-            'shape': {'type': 'string', 'enum': list(shapes.KINDS)},
-            'cubes': {'type': 'array', 'items': {'type': 'string'}},
-            'height': {'type': 'integer', 'description': 'stacks only: cubes per tower'},
-            'x': {'type': 'number'}, 'y': {'type': 'number'},
-            'along': {'type': 'string', 'enum': ['x', 'y']}},
-            'required': ['shape', 'cubes']}}},
+    {'name': 'see',
+     'description': 'List the cubes on the table: name, colour, x, y, level (0 on the table, '
+                    '1 on one cube...), and whether tilted.',
+     'input_schema': {'type': 'object', 'properties': {}}},
+    {'name': 'move',
+     'description': 'Move one cube onto another cube (onto), across two cubes (onto with two '
+                    'names), or to a free spot on the table (x and y).',
+     'input_schema': {'type': 'object', 'properties': {
+         'cube': {'type': 'string', 'description': 'the cube to move'},
+         'onto': {'type': 'array', 'items': {'type': 'string'},
+                  'description': 'one or two cubes to put it on'},
+         'x': {'type': 'number'}, 'y': {'type': 'number'}},
+         'required': ['cube']}},
+    {'name': 'build',
+     'description': 'Build a shape from cubes, in the order given (bottom first). row: side by '
+                    'side. tower: each on the one before. pyramid: 3 or 6 cubes. sort: a row '
+                    'per colour. stacks: towers per colour, height cubes each.',
+     'input_schema': {'type': 'object', 'properties': {
+         'shape': {'type': 'string', 'enum': list(shapes.KINDS)},
+         'cubes': {'type': 'array', 'items': {'type': 'string'}},
+         'height': {'type': 'integer', 'description': 'stacks only: cubes per tower'},
+         'x': {'type': 'number'}, 'y': {'type': 'number'},
+         'along': {'type': 'string', 'enum': ['x', 'y']}},
+         'required': ['shape', 'cubes']}},
 ]
 
 
-def chat(messages, tools=TOOLS, model=MODEL, host=HOST, timeout_s=180):
-    """Send the conversation to Ollama; return its reply message and the seconds it took."""
-    body = json.dumps({'model': model, 'messages': messages, 'tools': tools, 'stream': False,
-                       'think': THINK, 'options': {'temperature': 0}}).encode()
-    request = urllib.request.Request(f'{host}/api/chat', body,
-                                     {'Content-Type': 'application/json'})
+def ask(client, messages, model=MODEL):
+    """Send the conversation to Claude; return its response and the seconds it took."""
     start = time.monotonic()
-    with urllib.request.urlopen(request, timeout=timeout_s) as answer:
-        reply = json.loads(answer.read())
-    return reply['message'], time.monotonic() - start
+    # fallbacks: if a safety classifier declines a turn, the server lets another model continue
+    response = client.beta.messages.create(
+        model=model, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages,
+        output_config={'effort': EFFORT},
+        betas=['server-side-fallback-2026-07-01'], fallbacks='default')
+    return response, time.monotonic() - start
 
 
-def run(command, table, model=MODEL, host=HOST, log=print):
+def run(command, table, model=MODEL, log=print, client=None):
     """
     Carry out one command: the model calls tools on `table` until it answers in words.
 
     Return (answer, calls): the model's last words and every tool call with its result.
     """
-    messages = [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': command}]
+    client = client or anthropic.Anthropic()
+    messages = [{'role': 'user', 'content': command}]
     calls = []
     failed, failed_why = {}, {}     # calls that failed, and why: told, not carried out, again
     changes = 0     # moves done: a call that failed may work once the table has changed
     while len(calls) < MAX_CALLS:
-        reply, seconds = chat(messages, model=model, host=host)
-        messages.append(reply)
-        wanted = reply.get('tool_calls') or []
+        response, seconds = ask(client, messages, model)
+        if response.stop_reason == 'refusal':
+            return 'stopped: the model declined the request', calls
+        messages.append({'role': 'assistant', 'content': response.content})
+        wanted = [b for b in response.content if b.type == 'tool_use']
         if not wanted:
-            return reply.get('content', '').strip(), calls
-        for call in wanted:
-            name = call['function']['name']
-            arguments = call['function'].get('arguments') or {}
+            return ' '.join(b.text for b in response.content if b.type == 'text').strip(), calls
+        results = []
+        for block in wanted:
+            name, arguments = block.name, dict(block.input or {})
             key = (name, json.dumps(arguments, sort_keys=True), changes)
             if failed.get(key, 0) >= 2:     # a model that keeps trying the same thing stops
                 return f'stopped: {name} failed the same way three times', calls
@@ -141,7 +130,8 @@ def run(command, table, model=MODEL, host=HOST, log=print):
             calls.append({'tool': name, 'arguments': arguments, 'result': result,
                           'model_s': round(seconds, 1)})
             log(f'{name}({json.dumps(arguments)}) -> {result}')
-            messages.append({'role': 'tool', 'tool_name': name, 'content': result})
+            results.append({'type': 'tool_result', 'tool_use_id': block.id, 'content': result})
+        messages.append({'role': 'user', 'content': results})     # every result in one message
     return f'stopped after {MAX_CALLS} tool calls', calls
 
 

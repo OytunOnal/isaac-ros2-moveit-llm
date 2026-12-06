@@ -7,8 +7,7 @@ task; build plans and builds a shape (pick_place.build_shape). What goes back to
 the robot's own knowledge: done, or why its tree failed. Isaac's truth only goes into the record,
 results/agent_robot-<time>.jsonl, every task's steps with it.
 
-Run it through the launch file, which hands MoveIt's settings to this node, with Isaac's
-viewport off (with it on, the model on the same GPU produced no token in two minutes):
+Run it through the launch file, which hands MoveIt's settings to this node:
 
     ros2 launch franka_isaac_moveit agent.launch.py command:="stack the red cubes"
 """
