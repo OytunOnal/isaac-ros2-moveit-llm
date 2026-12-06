@@ -44,8 +44,9 @@ the cube that fits from what see lists. Place words are from the user's view unl
 - the user's left is negative y, the user's right is positive y;
 - near the user is large x, near the robot is small x, the middle is around x 0.5, y 0;
 - "your left" or "the robot's left" is positive y, "your right" negative y.
-To move a cube to a side, give x and y there (e.g. the user's left: y -0.2). Cubes are named by colour: red_1, blue_2... A cube called unknown_N lies under
-another cube and its colour is not known until the cube on it is moved.
+To move a cube to a side, give x and y there (e.g. the user's left: y -0.2).
+Cubes are named by colour: red_1, blue_2... A cube called unknown_N lies under another cube
+and its colour is not known until the cube on it is moved.
 
 Rules:
 - Call see first, and use only the cube names it lists.
