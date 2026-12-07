@@ -1,20 +1,121 @@
 # isaac-ros2-moveit-llm
 
-A Franka arm in NVIDIA Isaac Sim that rearranges objects on a table from plain-language commands: "put the
-red cube on the blue one", "stack all the cubes". A language model picks which objects and which relation,
-MoveIt 2 plans the motion, and every result is checked against the true object positions in Isaac Sim.
+A Franka arm in NVIDIA Isaac Sim that does what you type: "stack the red cubes", "put the green cube
+on my right onto the red one next to it", "draw a Christmas tree". Claude reads the request and calls
+tools; a behaviour tree and MoveIt 2 move the arm; an overhead camera finds the cubes. Every result is
+judged on where the cubes really are in Isaac Sim, not on what the robot or the model says.
 
-Work in progress. The plan:
+![The chat panel in Isaac Sim](docs/chat_panel.jpg)
 
-1. Isaac Sim and ROS 2 talking both ways (done)
-2. MoveIt 2 moving the arm to a pose, checked against Isaac (done)
-3. Pick and place cubes, positions taken from Isaac: 12 / 12 (done)
-4. Find the cubes with a camera: 12 / 12 (done)
-5. Commands in plain language through a language model, up to shapes: "make a triangle", "build a
-   pyramid". The model picks the shape and which cube goes where; the code works out positions.
-6. Measurements, README, video
+## What it does
 
-## Setup so far
+- **Talk to it from inside Isaac Sim.** A chat panel (`isaac/chat_panel.py`) sends what you type to a
+  ROS 2 node in WSL and shows what the robot is doing, cube by cube, and the model's answer. The
+  conversation is kept, so a follow-up can refer to what was just done, and Stop halts the arm
+  once the cube in hand is set down.
+- **Plain language, any language.** You describe cubes by colour and place, as you see the table
+  from your side ("the blue one nearest the robot", "on my left"). The model picks the cube from
+  what the camera found; you never need its name.
+- **Shapes and pictures.** Rows, towers, pyramids, sorting by colour, and pictures laid flat with
+  cubes. What to draw and how is the model's own design; the code only checks that the gripper can
+  lay it.
+- **Measured.** Command sets with checks on Isaac's ground truth, run on a fake table (fast, no
+  robot) and with the robot in Isaac Sim. For pictures, a separate model call that is not told
+  the request names what the cubes show.
+
+## How it fits together
+
+```
+ Windows: Isaac Sim 6.2                               WSL2: ROS 2 Lyrical
+┌──────────────────────────────────┐                  ┌────────────────────────────────────┐
+│ chat panel (omni.ui)             │─ what you type ─►│ agent_chat.py ◄──► Claude (API)    │
+│                                  │◄─ status, reply ─│       │ tool calls                 │
+│ overhead RGB-D camera            │──── images ────► │ cube_finder ──► cube positions     │
+│                                  │                  │       ▼                            │
+│ Franka + cubes (PhysX)           │◄─ joint targets ─│ behaviour tree (py_trees)          │
+│                                  │── joint states ─►│       ▼                            │
+│ ground truth (records only)      │─── poses ──────► │ MoveIt 2 + ros2_control            │
+└──────────────────────────────────┘                  └────────────────────────────────────┘
+        ROS 2 topics both ways, through a Zenoh router in WSL
+```
+
+The model calls six tools: `see` (the cubes the camera found), `move` (one cube onto others or to a
+spot), `build` (a shape), `draw` (a picture of rows of letters), `look` (an image of the table, to
+check a picture) and `clear` (take the last picture back). Each answers in a line of text: done, or
+why not, as the robot knows it (a cube out of reach, a step that failed). Isaac's ground truth never goes
+back to the model; it only goes into the records and the verdicts.
+
+## Results
+
+| What | Where | Result |
+|---|---|---|
+| Joint and hand tracking, ROS against Isaac | 8 poses | hand within 0.02 mm of the goal |
+| Pick and place, cubes found by the camera | Isaac | 12 / 12, placed within 0.1 to 1.5 mm |
+| Plain-language commands (13 English, 5 Turkish) | fake table | 18 / 18, in each of two runs |
+| The same with a local model (qwen3.5:4b, Ollama) | fake table | 12, 14 and 15 / 18 in three runs |
+| Plain-language commands with the robot | Isaac | 7 / 7 |
+| Pictures named right by a blind judge | fake table | 6 / 6 |
+
+Details and record files below; every number comes from a file in `results/`.
+
+### Commands
+
+`eval/agent_commands.yaml` holds the commands, said as a user would ("Move the blue cube in the
+middle to your left", "Bana en yakın yeşil küpü robota en yakın mavinin üstüne koy"), each with
+checks on where the cubes must end up: on another cube, in a tower, in a row in a given order, on
+the user's left, swapped, or nothing moved when the request cannot be done ("put the yellow cube on
+a red one" with no yellow cube). The same work done another way counts.
+
+- **Fake table** (`agent_eval.py`, `results/agent-20261207-142336.*` and `-170300.*`): Claude
+  (claude-opus-5-5, effort high) did 18 of 18 in both runs. A local 4-billion-parameter model,
+  tried first to keep the project free to run, did 12 to 15 of 18 while its prompt was tuned
+  (`results/agent-20261206-13*`): it mixed up the user's left and right and tried to swap cubes by
+  stacking them.
+- **Robot** (`scripts/live_eval.sh`, `results/agent_live.jsonl`): each command from a fresh scene,
+  MoveIt restarted, judged on Isaac's truth. 7 of 7: n2, n6, n9, n11, n12, n13 and t3. From 7 s (no
+  motion, the model saying why) to 325 s (a row of three cubes), 2 to 5 model requests and 2,800 to
+  8,700 input tokens each.
+
+Left and right needed the most care. The user stands across the table from the robot,
+so "my left" is the robot's right. The prompt states the mapping once, in coordinates; `see` gives
+coordinates only and the model works out the place words.
+
+### Pictures
+
+![Pictures designed by Claude, placed in Isaac Sim](docs/pictures.jpg)
+
+Asked to draw something, the model designs the picture itself as rows of letters (`R`, `G`, `B`,
+`Y`, `.` for empty) as the user sees the table, up to 6 by 7 cells. The prompt gives rules, never an
+example picture. `drawing.py` checks the picture can be laid (no filled 2 by 2 block: the fingers need
+room beside each cube), picks the nearest cube of each colour and an order in which every cube can
+still be gripped, corners and crossings first. After drawing, the model looks at the camera image and
+clears and redraws if it does not read as asked.
+
+The images above are designs from the fake table, placed in Isaac directly to look at them before
+the robot lays one. A judge model, told only "these cubes were moved; what do they show?", named 6
+of 6 right with effort high (`results/agent-20261207-170115.*`); with effort medium 4 of 6, and 5
+of 6 once the model could look at its own picture. One run each, so these are small numbers.
+
+![Three Christmas trees, designed for the same request](docs/christmas_trees.jpg)
+
+### Known limits
+
+- **Reach.** Near the far corners of the table the arm can run out of postures: in one chat run,
+  two cubes at x 0.68 m, y ±0.25 m had no posture with a straight line down to them.
+- **Crowding.** The robot makes room by moving neighbours aside (up to three), but it cannot push.
+  A cube boxed in on every side is left where it is.
+- **One camera.** A cube under another is listed as `unknown` until the one on top is moved.
+- **Speed.** Isaac runs at 0.3 to 0.85 of real time on a 6 GB laptop GPU, and each cube takes about
+  a minute (47 to 56 s in the pick-and-place runs), so a 14-cube picture takes a quarter of an
+  hour or more.
+- **Stop** waits for the cube in the gripper to be set down.
+- **Few runs.** Most commands ran once or twice; a live picture laid with `draw` from start to
+  finish has not been measured yet. The one live heart was named a heart by the judge, but the
+  model laid it cube by cube with `move` and went over the tool-call limit, so it counts as a fail.
+- **Scene resets.** Setting up a scene again sends the sim clock back to zero, and MoveIt has to
+  restart after it.
+
+## Setup
 
 - Windows 11, Isaac Sim 6.2 standalone in `C:\isaacsim`, on a 6 GB RTX 3060 laptop GPU. The compatibility
   checker reports too little VRAM, but a Franka scene uses about 1.7 GB and runs at 47 fps.
@@ -182,6 +283,9 @@ ln -s /mnt/c/<this repo>/ros2_ws/src/franka_isaac_moveit franka_isaac_moveit
 cd ~/isaac_ws && colcon build --symlink-install
 ```
 
+The agent also needs the Anthropic Python SDK (`anthropic`) and credentials: an `ant auth login`
+sign-in or `ANTHROPIC_API_KEY`.
+
 Then, each session:
 
 1. In WSL: `scripts/zenoh_router.sh`.
@@ -194,11 +298,22 @@ Then, each session:
 
    The ROS 2 bridge extension (`isaacsim.ros2.bridge`) must load at start-up (Autoload in the
    Extension Manager). Load Window > Examples > Robotics Examples > ROS2 > MoveIt > Franka MoveIt,
-   press Play, and run `isaac/setup_scene.py` through the python_server. `isaac/viewport.py` with
-   `--arg mode=off|dev|video` trades what you see for speed (0.85, 0.56, 0.18 of real time).
-3. In WSL: `scripts/start_moveit.sh`, or `RVIZ=false scripts/start_moveit.sh` for batch runs (rviz
-   costs about 19 % of Isaac's speed; `ros2 launch franka_isaac_moveit rviz.launch.py` opens it later). For your own commands, set `RMW_IMPLEMENTATION=rmw_zenoh_cpp`.
+   press Play, and run `isaac/setup_scene.py` through the python_server
+   (`--arg layout=palette` for twenty cubes along the sides, room for a picture in the middle).
+   `isaac/viewport.py` with `--arg mode=off|dev|video` trades what you see for speed (0.85, 0.56,
+   0.18 of real time).
+3. To talk to the robot: open the panel (`isaac/chat_panel.py` through the python_server), then in
+   WSL run `bash scripts/chat.sh`. It restarts MoveIt, opens rviz and runs the agent until Ctrl+C.
+4. To measure: `python3 -m franka_isaac_moveit.agent_eval eval/agent_commands.yaml` in WSL for the
+   fake table (no Isaac needed), or `scripts/live_eval.sh n2 n6 t3` from Git Bash for commands with
+   the robot, each from a fresh scene.
+
+For single pick-and-place runs without the model: `scripts/start_moveit.sh`, then
+`ros2 launch franka_isaac_moveit pick_place.launch.py tasks:=eval/pick_place.yaml`. rviz costs
+about 19 % of Isaac's speed; `RVIZ=false scripts/start_moveit.sh` leaves it out. For your own ROS
+commands, set `RMW_IMPLEMENTATION=rmw_zenoh_cpp`.
 
 ## Licence
 
-Apache 2.0, see [LICENSE](LICENSE).
+Apache 2.0, see [LICENSE](LICENSE). NVIDIA's Franka scene and assets come with Isaac Sim and are not
+part of this repository.
