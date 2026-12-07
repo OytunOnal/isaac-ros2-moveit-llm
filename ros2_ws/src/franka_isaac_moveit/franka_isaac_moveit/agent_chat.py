@@ -33,6 +33,8 @@ from rclpy.node import Node
 from std_msgs.msg import Empty, String
 
 STATE_S = 2.0       # s between two idle/busy messages: the panel shows whether anyone listens
+SHAPE_WORDS = {'row': 'a row', 'tower': 'a tower', 'pyramid': 'a pyramid',
+               'sort': 'rows by colour', 'stacks': 'towers by colour'}
 
 
 def doing(name, arguments):
@@ -46,8 +48,8 @@ def doing(name, arguments):
     if name == 'move':
         return f'moving {arguments.get("cube", "a cube")}'
     if name == 'build':
-        return f'building a {arguments.get("shape", "shape")} of ' \
-               f'{len(arguments.get("cubes") or [])} cubes'
+        shape = SHAPE_WORDS.get(arguments.get('shape'), arguments.get('shape', 'a shape'))
+        return f'building {shape}, {len(arguments.get("cubes") or [])} cubes'
     if name == 'draw':
         cubes = sum(c != '.' for row in arguments.get('picture') or [] for c in row)
         rows = '\n'.join(arguments.get('picture') or [])
@@ -78,8 +80,9 @@ def main():
     def record(entry):
         entry = asdict(entry) if hasattr(entry, '__dataclass_fields__') else entry
         if 'cube' in entry and 'error' in entry:        # a task's result: one cube moved
-            say(status_pub, f'{entry["cube"]}: could not ({entry["error"]})' if entry['error']
-                else f'{entry["cube"]} in place')
+            # The step it failed at, for the panel; the planner's numbers stay in the record.
+            say(status_pub, f'{entry["cube"]}: could not, at {entry.get("failed_at") or "a step"}'
+                if entry['error'] else f'{entry["cube"]} in place')
         with path.open('a') as f:
             f.write(json.dumps(entry) + '\n')
 
