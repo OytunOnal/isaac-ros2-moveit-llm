@@ -22,7 +22,8 @@ import numpy as np
 
 CUBE_SIZE = 0.05
 SATURATION, VALUE = 100, 60
-HUES = {'red': [(0, 10), (170, 179)], 'green': [(40, 85)], 'blue': [(95, 130)]}
+HUES = {'red': [(0, 10), (170, 179)], 'yellow': [(18, 34)], 'green': [(40, 85)],
+        'blue': [(95, 130)]}
 SAME_FACE_DEG = 10          # neighbouring normals closer than this lie on one face
 MIN_FACE_PIXELS = 60        # a face showing less is not used
 FACE_FLATNESS = 0.002       # m: points of a face lie this close to its plane

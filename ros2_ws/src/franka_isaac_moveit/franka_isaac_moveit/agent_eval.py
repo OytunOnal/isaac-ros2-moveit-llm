@@ -15,6 +15,7 @@ import pathlib
 import sys
 import time
 
+import anthropic
 from franka_isaac_moveit.agent import FakeTable, MODEL, run, USAGE
 import yaml
 
@@ -107,10 +108,49 @@ def check(item, cubes, before):
         a, b = value
         return (math.dist(cubes[a][:2], before[b][:2]) < SAME_SPOT
                 and math.dist(cubes[b][:2], before[a][:2]) < SAME_SPOT)
+    if kind == 'looks_like':        # a blind judge names what the moved cubes picture
+        answer = name_the_picture(picture_of(cubes, before))
+        check.last_guess = answer
+        return any(word.lower() in answer.lower() for word in value)
     if kind == 'unchanged':
         return all(math.dist(cubes[n][:2], before[n][:2]) < 1e-9 and cubes[n][2] == before[n][2]
                    for n in cubes)
     raise ValueError(f'no check called {kind}')
+
+
+def picture_of(cubes, before):
+    """
+    Return the cubes moved onto the table, as rows of letters seen from the user's side.
+
+    Rows run from the far side (small x) to the user, columns from the user's left (negative y),
+    as drawing.py lays them.
+    """
+    moved = {n: v for n, v in cubes.items()
+             if v[2] == 0 and math.dist(v[:2], before[n][:2]) > 1e-6}
+    if not moved:
+        return []
+    x0 = min(v[0] for v in moved.values())
+    y0 = min(v[1] for v in moved.values())
+    step = CUBE_SIZE + 0.001
+    cells = {(round((v[0] - x0) / step), round((v[1] - y0) / step)): colour(n)[0].upper()
+             for n, v in moved.items()}
+    rows = 1 + max(r for r, _ in cells)
+    cols = 1 + max(c for _, c in cells)
+    return [''.join(cells.get((r, c), '.') for c in range(cols)) for r in range(rows)]
+
+
+def name_the_picture(rows, model=MODEL):
+    """Ask a model that was not told what was asked for what the picture shows."""
+    if not rows:
+        return 'nothing'
+    text = '\n'.join(rows)
+    response = anthropic.Anthropic().messages.create(
+        model=model, max_tokens=2000, output_config={'effort': 'low'},
+        messages=[{'role': 'user', 'content': (
+            'These are coloured cubes lying on a table, seen from above by a person at the bottom '
+            'edge of this grid (R red, G green, B blue, Y yellow, . empty):\n\n' + text +
+            '\n\nWhat does the picture show? Answer in a few words.')}])
+    return ' '.join(b.text for b in response.content if b.type == 'text').strip()
 
 
 def evaluate(case, worlds, log=print):
@@ -119,6 +159,9 @@ def evaluate(case, worlds, log=print):
     start = time.monotonic()
     answer, calls = run(case['command'], table, log=lambda line: log(f'   {line}'))
     failed = [c for c in case['checks'] if not check(c, table.cubes, before)]
+    if any('looks_like' in c for c in case['checks'] if isinstance(c, dict)):
+        log(f'   picture: {picture_of(table.cubes, before)}; a blind judge sees: '
+            f'{getattr(check, "last_guess", "")}')
     if answer.startswith('stopped'):    # the cubes may be right, but the model did not know
         failed.append('finished by itself')
     return Outcome(case['label'], case['command'], not failed, failed, answer, calls,

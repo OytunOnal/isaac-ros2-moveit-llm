@@ -52,7 +52,8 @@ ARM_LINKS = ['panda_link7', 'panda_hand', 'panda_leftfinger', 'panda_rightfinger
 CUBE_SIZE = 0.05     # m; the Franka gripper opens to 0.08
 CUBE_MASS = 0.1      # kg, a small wooden block
 FRICTION = 1.0       # rubber-like fingertips on wood; combined with "max", so the cube's value wins
-COLOURS = {'red': (0.85, 0.15, 0.12), 'blue': (0.15, 0.3, 0.85), 'green': (0.15, 0.7, 0.25)}
+COLOURS = {'red': (0.85, 0.15, 0.12), 'blue': (0.15, 0.3, 0.85), 'green': (0.15, 0.7, 0.25),
+           'yellow': (0.9, 0.78, 0.1)}
 GAP = 0.002          # m between cubes set side by side: they touch with placing errors of ~1.5 mm
 
 
@@ -109,6 +110,14 @@ LAYOUTS = {
                'green_2': ('green', 0.45, 0.20, 0)},
     'covered': {'blue_1': ('blue', 0.45, -0.10, 0), 'red_1': ('red', 0.45, -0.10, 1),
                 'blue_2': ('blue', 0.60, 0.12, 0), 'green_1': ('green', 0.38, 0.10, 0)},
+    # Fourteen cubes, 4 red, 4 blue, 3 green and 3 yellow, along the two sides at y +-0.25, the
+    # middle left free for a picture (drawing.py: 6 rows by 7 columns, out to y +-0.18; the open
+    # fingers at a picture's edge clear the cubes here).
+    'palette': {f'{colour}_{n}': (colour, x, side * 0.25, 0) for (colour, n), (x, side) in zip(
+        [('red', 1), ('blue', 1), ('green', 1), ('yellow', 1), ('red', 2), ('blue', 2),
+         ('green', 2), ('yellow', 2), ('red', 3), ('blue', 3), ('green', 3), ('yellow', 3),
+         ('red', 4), ('blue', 4)],
+        [(0.34 + i * 0.0567, side) for side in (-1, 1) for i in range(7)])},
     # Eight cubes of mixed colours along the two sides, the middle of the table left free for
     # shapes (pick_place shape:=...).
     'edges': {name: (name.split('_')[0], x, y, 0) for name, (x, y) in zip(

@@ -26,7 +26,8 @@ import time
 
 from franka_isaac_moveit.arm import Arm, hand_at, NoPlan, TABLE_TOP
 from franka_isaac_moveit.grasp import deepest_cut, fold, free_spot, GRIP_OPENING, ranked_yaws
-from franka_isaac_moveit.shapes import expected, free_place, KINDS, plan, ShapeError, waits_for
+from franka_isaac_moveit.shapes import (drawing_cubes, expected, free_place, KINDS, plan,
+                                        ShapeError, waits_for)
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
 from franka_isaac_moveit.tilted import FLAT_DEG, grips, tilt_deg, up_axis
@@ -613,10 +614,19 @@ def plan_shape(task: PickPlace, args):
         task.arm.move_ready()                   # the arm out of the camera's view
         cleared = time.monotonic()
         task.look_request.publish(Empty())
-        hidden = task.seen.wait_since(args.cubes.split(','), cleared)
-        if hidden:      # a plan of tasks needs no poses but the bases': it went on seeing nothing
-            raise ShapeError(f'the camera does not see {", ".join(hidden)}')
+        if args.shape == 'drawing':             # its cubes are chosen from what is seen
+            end = cleared + 10.0
+            while time.monotonic() < end and not task.seen.fresh_since(cleared):
+                task.seen.refresh(0.2)
+            task.seen.refresh()
+        else:
+            hidden = task.seen.wait_since(args.cubes.split(','), cleared)
+            if hidden:  # a plan of tasks needs no poses but the bases': it went on seeing nothing
+                raise ShapeError(f'the camera does not see {", ".join(hidden)}')
     now = now_of(task)
+    grid = getattr(args, 'grid', None)
+    if args.shape == 'drawing':
+        args.cubes = ','.join(drawing_cubes(grid, now))
     # A cube the arm cannot reach is found now, not at its task with the shape half built: one
     # dropped 0.27 m from the base had no posture where the line down to it starts.
     start = FINGERTIP + TIP_CLEARANCE - CUBE_SIZE / 2 + APPROACH
@@ -625,7 +635,8 @@ def plan_shape(task: PickPlace, args):
     if out_of_reach:
         raise ShapeError(f'the arm cannot reach {", ".join(out_of_reach)}')
     if args.where == 'free':                    # the robot picks where the shape stands
-        at = free_place(args.shape, args.cubes.split(','), args.along, now, height=args.height)
+        at = free_place(args.shape, args.cubes.split(','), args.along, now, height=args.height,
+                        grid=grid)
         if at is None:
             raise ShapeError('no free place on the table for it')
         args.to = [round(at[0], 3), round(at[1], 3)]
@@ -633,7 +644,7 @@ def plan_shape(task: PickPlace, args):
               'the middle', flush=True)
     try:
         return plan(args.shape, args.cubes.split(','), args.to, args.along, now,
-                    height=args.height)
+                    height=args.height, grid=grid)
     except KeyError as error:
         raise ShapeError(f'no cube called {error}') from None
 
@@ -651,11 +662,12 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None)
     except ShapeError as error:
         return False, [], [], f'cannot build the {args.shape}: {error}'
     jobs = [Task(**entry) for entry in planned]
-    final = expected(args.shape, args.cubes.split(','), args.to, args.along, args.height)
+    grid = getattr(args, 'grid', None)
+    final = expected(args.shape, args.cubes.split(','), args.to, args.along, args.height, grid)
     task.reserved = [spot[:2] for spot in final.values()]
     print('plan: ' + '; '.join(f'{j.cube} {j.goal()}' for j in jobs), flush=True)
     waits = waits_for(args.shape, args.cubes.split(','), args.to, args.along, now_of(task),
-                      args.height)
+                      args.height, grid)
     results, done, why = [], set(), ''
     while jobs:
         job = next_job(task, jobs, waits, done)
@@ -703,10 +715,11 @@ def next_job(task, jobs, waits, done):
 
 def judge_shape(truth: Truth, args):
     """Return, per spot of the shape, whether a true cube of the right colour stands there."""
-    cubes = {f: p for f, p in truth.poses().items() if f.split('_')[0] in ('red', 'green', 'blue')}
+    colours = ('red', 'green', 'blue', 'yellow')
+    cubes = {f: p for f, p in truth.poses().items() if f.split('_')[0] in colours}
     spots = []
-    for name, (x, y, level) in expected(args.shape, args.cubes.split(','), args.to,
-                                        args.along, args.height).items():
+    for name, (x, y, level) in expected(args.shape, args.cubes.split(','), args.to, args.along,
+                                        args.height, getattr(args, 'grid', None)).items():
         z = TABLE_TOP + CUBE_SIZE / 2 + level * CUBE_SIZE
         same = [p for f, p in cubes.items() if f.split('_')[0] == name.split('_')[0]]
         nearest = min(same, key=lambda p: math.dist((p.x, p.y, p.z), (x, y, z)))
@@ -767,6 +780,8 @@ def main():
     parser.add_argument('--cubes', default=NONE, help='its cubes in building order')
     parser.add_argument('--along', default='y', choices=['x', 'y'], help='the axis its rows run')
     parser.add_argument('--height', type=int, default=0, help='cubes a tower of stacks holds')
+    parser.add_argument('--grid', default=None,
+                        help='drawing: its rows, comma separated, e.g. R.G,.B. (see drawing.py)')
     parser.add_argument('--where', default='given', choices=['given', 'free'],
                         help='the shape at --to, or at a free place the robot finds')
     parser.add_argument('--until', default=NONE, help='halt after this step, e.g. lift')
@@ -774,6 +789,8 @@ def main():
     parser.add_argument('--source', default='camera', choices=['camera', 'truth'],
                         help="where the cubes are taken from: the camera's /cube_poses or Isaac")
     args, _ = parser.parse_known_args()
+    if args.grid:
+        args.grid = args.grid.split(',')
     rclpy.init()
     io = Node('pick_place_io')
     truth = Truth(io)

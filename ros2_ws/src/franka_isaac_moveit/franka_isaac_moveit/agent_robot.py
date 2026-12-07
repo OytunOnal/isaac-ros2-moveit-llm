@@ -34,7 +34,7 @@ from std_msgs.msg import Empty
 import yaml
 
 LOOK_S = 10.0       # s to wait for the camera's answer to a look
-COLOURS = ('red', 'green', 'blue')
+COLOURS = ('red', 'green', 'blue', 'yellow')
 
 
 class RobotTable:
@@ -78,6 +78,18 @@ class RobotTable:
         if result.error:
             return f'could not: {result.error} (failed at {result.failed_at})'
         return f'done: {cube} moved {job.goal()}'
+
+    def draw(self, picture, at):
+        self.count += 1
+        args = SimpleNamespace(shape='drawing', cubes='', grid=picture, to=at or [0.0, 0.0],
+                               along='y', height=0, where='given' if at else 'free')
+        built, results, spots, why = build_shape(self.task, self.truth, args, self.record)
+        self.record({'drawing': picture, 'cubes': args.cubes, 'built_by_truth': built,
+                     'spots': spots})
+        if why:
+            return why.replace('cannot build the drawing', 'cannot draw it')
+        count = len(args.cubes.split(','))
+        return f'done: a picture of {count} cubes at ({args.to[0]}, {args.to[1]})'
 
     def build(self, shape, cubes, height, at, along):
         self.count += 1

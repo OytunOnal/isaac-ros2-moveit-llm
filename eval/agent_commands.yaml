@@ -8,6 +8,8 @@
 #         row colour | row_colours [c1, c2, ...] | each_on [top colour, base colour]
 #         any_on [top colour, base colour] | y_below [cube, y] | y_above [cube, y]
 #         across (a cube resting across two) | swapped [a, b] | unchanged
+#         looks_like [words]: a model not told what was asked names what the moved cubes picture,
+#                             and passes if its answer holds one of the words
 worlds:
   spread:
     red_1: [0.40, -0.15, 0]     # near the robot, user's left
@@ -22,6 +24,22 @@ worlds:
     blue_1: [0.45, -0.10, 0]
     blue_2: [0.60, 0.12, 0]
     green_1: [0.38, 0.10, 0]
+  # Fourteen cubes along the sides, the middle free for a picture: isaac/setup_scene.py palette.
+  palette:
+    red_1: [0.34, -0.25, 0]
+    blue_1: [0.3967, -0.25, 0]
+    green_1: [0.4534, -0.25, 0]
+    yellow_1: [0.5101, -0.25, 0]
+    red_2: [0.5668, -0.25, 0]
+    blue_2: [0.6235, -0.25, 0]
+    green_2: [0.6802, -0.25, 0]
+    yellow_2: [0.34, 0.25, 0]
+    red_3: [0.3967, 0.25, 0]
+    blue_3: [0.4534, 0.25, 0]
+    green_3: [0.5101, 0.25, 0]
+    yellow_3: [0.5668, 0.25, 0]
+    red_4: [0.6235, 0.25, 0]
+    blue_4: [0.6802, 0.25, 0]
 
 cases:
   - {label: n1, world: spread, command: 'Put the red cube nearest the robot on the blue cube in the middle.',
@@ -51,3 +69,10 @@ cases:
      checks: [{rests_on: [green_1, blue_2]}]}
   - {label: t4, world: spread, command: 'Bir kırmızı küpü bir mavinin üstüne koy.', checks: [{any_on: [red, blue]}]}
   - {label: t5, world: covered, command: 'Mavileri üst üste koy.', checks: [{stacked: blue}]}
+  # Pictures: what to draw and how is the model's; a blind judge names what was drawn.
+  - {label: d1, world: palette, command: 'Draw a heart on the table.', checks: [{looks_like: [heart]}]}
+  - {label: d2, world: palette, command: 'Draw a smiling face.', checks: [{looks_like: [face, smil]}]}
+  - {label: d3, world: palette, command: 'Write the letter T.', checks: [{looks_like: ['letter t', '"t"', "'t'", 't shape', 't-shape']}]}
+  - {label: d4, world: palette, command: 'Draw an arrow pointing at me.', checks: [{looks_like: [arrow]}]}
+  - {label: d5, world: palette, command: 'Masaya bir ev çiz.', checks: [{looks_like: [house, home]}]}
+  - {label: d6, world: palette, command: 'Draw a tree.', checks: [{looks_like: [tree]}]}

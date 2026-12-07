@@ -7,6 +7,8 @@ The model (Claude, through the Anthropic API) never moves the arm itself. It cal
     move(cube, onto | x, y)                 one cube onto one or two cubes, or to a table spot
     build(shape, cubes, height, x, y, along) a shape from shapes.py, the robot finding the place
                                             when x, y are not given
+    draw(picture, x, y)                     a picture of cubes on the table, designed by the
+                                            model; drawing.py checks it can be laid and lays it
 
 Each tool answers in a line of text: what was done, or why it could not be ("red_2 is boxed
 in..."). The model reads it and goes on, tries another way, or tells the user. Who carries the
@@ -27,7 +29,7 @@ import time
 from types import SimpleNamespace
 
 import anthropic
-from franka_isaac_moveit import grasp, shapes
+from franka_isaac_moveit import drawing, grasp, shapes
 
 MODEL = os.environ.get('AGENT_MODEL', 'claude-opus-5-5')
 EFFORT = os.environ.get('AGENT_EFFORT', 'medium')    # how hard the model thinks (it always does)
@@ -51,7 +53,9 @@ Call see first and use only the names it lists. For several cubes in a pattern (
 a pyramid, rows or towers by colour) call build once with the cubes in the order asked, leaving
 x and y out so the robot finds a free place; for a single cube, call move. A tool's answer says
 whether it was done or why not: when it could not, try another way (another cube of the colour,
-another order or place) or stop and say why. The robot is slow, so do not repeat what is done.
+another order or place) or stop and say why. Asked to draw or write something, design the
+picture yourself and call draw; if it says why the picture cannot be laid, change the design.
+The robot is slow, so do not repeat what is done.
 When the request is done, answer the user in one or two plain sentences, in their language."""
 
 TOOLS = [
@@ -79,6 +83,21 @@ TOOLS = [
          'x': {'type': 'number'}, 'y': {'type': 'number'},
          'along': {'type': 'string', 'enum': ['x', 'y']}},
          'required': ['shape', 'cubes']}},
+    {'name': 'draw',
+     'description': (
+         'Draw a picture with cubes lying on the table, one cube per filled cell, cells 5 cm '
+         'apart. The picture is rows of letters as the user sees the table from their side: the '
+         "first row is the far side from the user, the first column the user's left. R red, G "
+         f"green, B blue, Y yellow, '.' empty. At most {drawing.MAX_ROWS} rows of "
+         f'{drawing.MAX_COLS} letters, and no more cubes of a colour than see lists. No 2x2 block '
+         'of filled cells: the gripper needs room beside each cube, so lines, outlines and '
+         'corners can be laid, filled areas cannot. Leave x and y out and the robot finds the '
+         'place.'),
+     'input_schema': {'type': 'object', 'properties': {
+         'picture': {'type': 'array', 'items': {'type': 'string'},
+                     'description': 'the rows, first the far side from the user'},
+         'x': {'type': 'number'}, 'y': {'type': 'number'}},
+         'required': ['picture']}},
 ]
 
 
@@ -160,6 +179,11 @@ def carry_out(table, name, arguments):
                 at = [float(arguments['x']), float(arguments['y'])]
             return table.build(arguments['shape'], list(arguments['cubes']),
                                arguments.get('height'), at, arguments.get('along') or 'y')
+        if name == 'draw':
+            at = None
+            if arguments.get('x') is not None and arguments.get('y') is not None:
+                at = [float(arguments['x']), float(arguments['y'])]
+            return table.draw([str(row) for row in arguments['picture']], at)
         return f'there is no tool called {name}'
     except (KeyError, TypeError, ValueError) as error:
         return f'the call was not understood: {error}'
@@ -219,6 +243,22 @@ class FakeTable:
         self.cubes[cube] = [x, y, level]
         where = f'onto {" and ".join(onto)}' if onto else f'to ({x:.2f}, {y:.2f})'
         return f'done: {cube} moved {where}'
+
+    def draw(self, picture, at):
+        now = {n: tuple(v) for n, v in self.cubes.items()}
+        try:
+            cubes = shapes.drawing_cubes(picture, now)
+            if at is None:
+                at = shapes.free_place('drawing', cubes, 'y', now, grid=picture)
+                if at is None:
+                    return 'no free place on the table for the picture'
+            shapes.plan('drawing', cubes, at, 'y', now, grid=picture)
+            final = shapes.expected('drawing', cubes, at, 'y', grid=picture)
+        except shapes.ShapeError as error:
+            return f'cannot draw it: {error}'
+        for name, spot in final.items():
+            self.cubes[name] = list(spot)
+        return f'done: a picture of {len(cubes)} cubes at ({at[0]:.2f}, {at[1]:.2f})'
 
     def aside_hint(self, cube, keep_off):
         """
