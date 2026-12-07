@@ -19,6 +19,7 @@ MAX_STRAY_MM is refused, and every linear move reports its planner and how far i
 import copy
 import math
 import random
+import time
 from types import SimpleNamespace
 
 from control_msgs.action import ParallelGripperCommand
@@ -88,6 +89,7 @@ LINE_JUMP_RAD = 0.1
 # at most 0.4 mm at 0.1 and 2.3 mm at 1.0 (the open fingers clear a cube by 15 mm a side). Beyond
 # 0.7 a task got no faster: the per-move overhead dominates.
 LINE_SPEED = 1.0
+READY_TRIES = 5
 
 
 class NoPlan(RuntimeError):
@@ -212,9 +214,16 @@ class Arm:
         return self.move_pose(goal, linear=True)
 
     def move_ready(self):
-        self.arm.set_start_state_to_current_state()
-        self.arm.set_goal_state(configuration_name='ready')
-        plan = self.arm.plan()
+        # Planned right after the process starts, the start state was now and then still every
+        # joint at zero (MoveItPy does not wait for joint states, see moveit_py.yaml), in
+        # collision with itself ('panda_hand - panda_link5'): try again once they have come.
+        for _ in range(READY_TRIES):
+            self.arm.set_start_state_to_current_state()
+            self.arm.set_goal_state(configuration_name='ready')
+            plan = self.arm.plan()
+            if plan:
+                break
+            time.sleep(1.0)
         if not plan:
             raise RuntimeError('no path to ready')
         return self.execute(plan.trajectory, READY)
