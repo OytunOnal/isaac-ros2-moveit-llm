@@ -38,7 +38,9 @@ wait_for_clock() {
 
 stop_moveit() {
     pkill -INT -f "moveit.launch.py"; sleep 5
-    pkill -9 -f "move_group|ros2_control_node|robot_state_publisher|static_transform|spawner|rviz2|cube_finder"
+    pkill -9 -f "move_group|ros2_control_node|robot_state_publisher|static_transform|spawner|cube_finder"
+    # An rviz of its own (rviz.launch.py) stays open when this one starts none.
+    [ "$RVIZ" = true ] && pkill -9 -f rviz2
 }
 
 start_moveit() {

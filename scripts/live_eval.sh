@@ -7,9 +7,11 @@
 #
 #   scripts/live_eval.sh n2 n6 t3        (labels of eval/agent_commands.yaml)
 #
-# For each case: isaac/setup_scene.py builds the case's world, the cube tracker forgets the last
-# scene's cubes (MoveIt is started only if it is not running: restarting it each time closed and
-# reopened rviz), and agent.launch.py runs the command, leaves the arm at ready, and judges it.
+# For each case: isaac/setup_scene.py builds the case's world, MoveIt restarts in WSL, and
+# agent.launch.py runs the command, leaves the arm at ready, and judges it. MoveIt has to
+# restart: setup_scene.py stops and plays the simulation, the sim clock goes back to zero, and a
+# MoveIt kept running published no joint states after it. rviz runs on its own
+# (rviz.launch.py), started once, so it stays open across the cases.
 SEND=${ISAAC_SEND:-/c/isaacsim/skills/isaac-sim-remote/scripts/isaacsim_send.py}
 DISTRO=${WSL_DISTRO:-Ubuntu-26.04}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,14 +26,14 @@ for case in "$@"; do
 R=\$(readlink -f ~/isaac_ws/src/franka_isaac_moveit)/../../..
 cd "\$R"
 source /opt/ros/lyrical/setup.bash
-export RMW_IMPLEMENTATION=rmw_zenoh_cpp
-if pgrep -f move_group >/dev/null; then
-    timeout -k 2 20 ros2 topic pub --times 3 --rate 2 /reset_tracker std_msgs/msg/Empty '{}' >/dev/null 2>&1
-    echo "tracker reset; MoveIt kept running"
-else
-    RVIZ=\${RVIZ:-true} bash scripts/start_moveit.sh | tail -1
+source ~/isaac_ws/install/setup.bash
+export RMW_IMPLEMENTATION=rmw_zenoh_cpp QT_QPA_PLATFORM=xcb
+if ! pgrep -f "rviz.launch.py" >/dev/null; then
+    pkill -9 -f rviz2
+    setsid nohup ros2 launch franka_isaac_moveit rviz.launch.py > ~/isaac_test/rviz.log 2>&1 < /dev/null &
 fi
-sleep 3
+RVIZ=false bash scripts/start_moveit.sh | tail -1
+sleep 5
 bash scripts/agent.sh --case $case 2>&1 | grep -E '^\[agent_robot-[0-9]+\] ($case:|answer:|not back)'
 WSL
 done
