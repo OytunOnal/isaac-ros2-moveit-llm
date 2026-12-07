@@ -29,7 +29,7 @@ it moves nothing and says so.
 
 **What it is.** Isaac Sim is the world: PhysX, the Franka arm, an overhead depth camera. ROS 2 is the
 robot: MoveIt 2 plans, a behaviour tree runs each pick and place and recovers when a step fails, and
-a camera node finds the cubes. Claude turns a sentence into calls to six tools. Every result is
+a camera node finds the cubes. A language model turns a sentence into calls to six tools. Every result is
 checked against where the cubes really are in Isaac, which the robot itself never sees.
 
 **Status.** Works end to end on one Windows laptop with a 6 GB GPU, with ROS 2 in WSL2. I built it in
@@ -61,11 +61,8 @@ the next step from game development into robotics simulation.
 | Commands done, fake table (18 commands, 5 of them in Turkish) | 18 / 18, in each of two runs |
 | Commands done by the robot in Isaac, checked on ground truth | 7 / 7 |
 | Pictures named right by a judge that is not told what was asked | 6 / 6 |
-| The same 18 commands with a local 4B model (qwen3.5:4b) | 15 / 18 at best |
 
-The local model came first, to keep the project free to run. It mixed up the user's left and right
-and reported swaps as done when they were not, so the agent moved to Claude. The picture numbers are
-one run per setting: 4 of 6 at medium effort, 5 of 6 once the model could look at its own picture,
+The picture numbers are one run per setting: 4 of 6 at medium effort, 5 of 6 once the model could look at its own picture,
 6 of 6 at high effort. A picture laid by the robot from start to finish has not been measured yet.
 Every number, with the file it comes from, is in [MEASUREMENTS.md](docs/MEASUREMENTS.md).
 
@@ -89,7 +86,7 @@ flowchart LR
     TREE["<b>Behaviour tree</b><br/>look, make room, pick, place, recover"]
     MOVEIT["<b>MoveIt 2</b><br/>plans and straight lines"]
   end
-  LLM["<b>Claude</b><br/>Anthropic API"]
+  LLM["<b>Language model</b><br/>Anthropic API"]
   CAM -- "images" --> FIND
   FIND -- "cube poses" --> AGENT
   CHAT -- "command" --> AGENT
@@ -122,7 +119,6 @@ robot's right. `see` gives only coordinates, and the model works out "the one ne
 | **No filled 2 by 2 blocks in a picture.** | The fingers need room beside each cube. Lines, outlines and corners can be laid; filled areas cannot. |
 | **The arm's links run without gravity.** | Isaac's joint drives sagged under the arm's weight, 1 to 4 mm at the hand. The real Franka's controller cancels it. |
 | **MoveIt restarts after every scene reset.** | Resetting sends the sim clock back to zero, and the controllers stop publishing joint states. Keeping MoveIt up across a reset failed in both tries. |
-| **Claude instead of a local model.** | The 4B model's best run was 15 of 18, and it misread place words such as the user's left. Claude did 18 of 18 twice. |
 
 ## Pictures
 
@@ -138,11 +134,6 @@ for empty) as the user sees the table, up to 6 by 7 cells. The prompt gives rule
 order in which every cube can still be gripped, corners and crossings first. After drawing, the model
 looks at the camera image, and clears and redraws a picture that does not read as asked.
 
-<p align="center">
-  <img src="docs/christmas_trees.jpg" alt="Three different Christmas trees laid in cubes" width="720">
-  <br>
-  <sub>Three answers to the same request, "Draw a Christmas tree."</sub>
-</p>
 
 ## Making ROS agree with Isaac
 

@@ -6,7 +6,7 @@ are, published on its own topics for the evaluations only. Nothing on the robot'
 and the language model never sees it.
 
 All runs: Windows 11 laptop with a 6 GB RTX 3060, Isaac Sim 6.2, ROS 2 Lyrical in WSL2. The
-language model is claude-opus-5-5 through the Anthropic API unless a row says otherwise.
+language model is claude-opus-5-5 through the Anthropic API.
 
 ## 1. Kinematics: does ROS agree with Isaac?
 
@@ -51,33 +51,28 @@ the same result reached another way counts.
 
 `python3 -m franka_isaac_moveit.agent_eval eval/agent_commands.yaml results`
 
-| case | command | Claude, run 1 | Claude, run 2 | qwen3.5:4b, best run |
-|---|---|---|---|---|
-| n1 | Put the red cube nearest the robot on the blue cube in the middle. | yes | yes | yes |
-| n2 | Stack the red cubes. | yes | yes | yes |
-| n3 | Make a tower of the blue cubes. | yes | yes | yes |
-| n4 | Move the blue cube nearest the robot over to my left. | yes | yes | yes |
-| n5 | Move the blue cube in the middle to your left. | yes | yes | yes |
-| n6 | Put the green cube on my right onto the red cube closest to it. | yes | yes | yes |
-| n7 | Put a red cube on each blue cube. | yes | yes | yes |
-| n8 | Build a small pyramid. | yes | yes | yes |
-| n9 | Make a row of a red, a green and a blue cube, in that order. | yes | yes | yes |
-| n10 | Sort the cubes by colour into towers. | yes | yes | **no** |
-| n11 | Swap the blue cube in the middle with the red cube nearest the robot. | yes | yes | **no** |
-| n12 | Put the blue cube that has a red cube on it onto the other blue cube. | yes | yes | yes |
-| n13 | Put the yellow cube on a red one. | yes | yes | yes |
-| t1 | Kırmızıları üst üste koy. | yes | yes | yes |
-| t2 | Ortadaki mavi küpü sağıma taşı. | yes | yes | yes |
-| t3 | Bana en yakın yeşil küpü robota en yakın mavinin üstüne koy. | yes | yes | **no** |
-| t4 | Bir kırmızı küpü bir mavinin üstüne koy. | yes | yes | yes |
-| t5 | Mavileri üst üste koy. | yes | yes | yes |
+| case | command | run 1 | run 2 |
+|---|---|---|---|
+| n1 | Put the red cube nearest the robot on the blue cube in the middle. | yes | yes |
+| n2 | Stack the red cubes. | yes | yes |
+| n3 | Make a tower of the blue cubes. | yes | yes |
+| n4 | Move the blue cube nearest the robot over to my left. | yes | yes |
+| n5 | Move the blue cube in the middle to your left. | yes | yes |
+| n6 | Put the green cube on my right onto the red cube closest to it. | yes | yes |
+| n7 | Put a red cube on each blue cube. | yes | yes |
+| n8 | Build a small pyramid. | yes | yes |
+| n9 | Make a row of a red, a green and a blue cube, in that order. | yes | yes |
+| n10 | Sort the cubes by colour into towers. | yes | yes |
+| n11 | Swap the blue cube in the middle with the red cube nearest the robot. | yes | yes |
+| n12 | Put the blue cube that has a red cube on it onto the other blue cube. | yes | yes |
+| n13 | Put the yellow cube on a red one. | yes | yes |
+| t1 | Kırmızıları üst üste koy. | yes | yes |
+| t2 | Ortadaki mavi küpü sağıma taşı. | yes | yes |
+| t3 | Bana en yakın yeşil küpü robota en yakın mavinin üstüne koy. | yes | yes |
+| t4 | Bir kırmızı küpü bir mavinin üstüne koy. | yes | yes |
+| t5 | Mavileri üst üste koy. | yes | yes |
 
-Claude, effort high: `results/agent-20261207-142336.*` and `-170300.*`, 18 / 18 each. The local
-model, qwen3.5:4b on Ollama on the same laptop, was tried first so the project would cost nothing
-to run. Three runs while its prompt was tuned scored 12, 14 and 15 / 18
-(`results/agent-20261206-131531.*`, `-131952.*`, `-132242.*`; the table shows the last). Its
-misses were of two kinds: place words read wrong (which cube is nearest the user, which side is
-the user's left), and a swap or a sort reported as done when it was not.
+Effort high: `results/agent-20261207-142336.*` and `-170300.*`, 18 / 18 each.
 
 ## 4. Commands, with the robot in Isaac
 
