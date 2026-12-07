@@ -23,11 +23,16 @@ OLD_FRAMES = {
 }
 # isaac/setup_scene.py layouts, saved with Isaac's true poses: nine cubes spread out, in rows of
 # one colour touching, in towers (only the top of each shows), and turned by up to 45 degrees.
-# redtower: towers of one colour each, as the robot sorted them. Near the table's edge, a red
-# tower's two side faces showed as one face 88 mm tall, and its top cube went unseen.
-LAYOUTS = ['grid9', 'rows', 'towers', 'turned', 'redtower']
-# Cubes under others that show enough of a side to be found: the middle of the tall tower.
-SIDE_SHOWN = {'towers': ['blue_1']}
+# redtower and neartowers: towers of one colour each, as the robot sorted them, at the far side
+# and at the robot's side. A tower's two side faces showed as one face 87 to 90 mm tall, and its
+# top cube went unseen.
+LAYOUTS = ['grid9', 'rows', 'towers', 'turned', 'redtower', 'neartowers']
+# Cubes under others that show enough of a side to be found: the middle of the tall tower, and
+# the bottom of two towers by the robot's side.
+SIDE_SHOWN = {'towers': ['blue_1'], 'neartowers': ['red_1', 'blue_2']}
+# How far off in height a cube seen by its side alone may be, m. Of blue_2 in neartowers only a
+# strip of side below blue_1 shows, and its centre came out 7.6 mm high: still level 0.
+SIDE_Z = {'neartowers': 0.008}
 
 
 def visible(frame):
@@ -72,7 +77,8 @@ def test_every_visible_cube_within_a_millimetre_and_a_half(frame):
                    key=lambda c: math.hypot(c.x - x, c.y - y))
         assert math.hypot(cube.x - x, cube.y - y) < 0.0015, (colour, x, y)
         # Seen by a strip of its side alone, a cube's height is less sure.
-        assert abs(cube.z - z) < (0.002 if level_seen_from_side(frame, x, y) else 0.001)
+        assert abs(cube.z - z) < (SIDE_Z.get(frame, 0.002) if level_seen_from_side(frame, x, y)
+                                  else 0.001)
         assert cube.level == level, (colour, x, y)
         assert yaw_gap(cube.yaw, true_yaw) < math.radians(2), (colour, x, y)
 

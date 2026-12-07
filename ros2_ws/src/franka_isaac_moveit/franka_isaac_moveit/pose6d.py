@@ -139,12 +139,13 @@ def planar_faces(part, points, normals, intrinsics, depth):
         0.2, abs(normal @ np.array([0, 0, 1.0])))
     count = max(1, round(area / CUBE_SIZE ** 2))
     # A side seen almost edge-on shows few pixels for its area. Two cubes of one colour in a
-    # tower near the table's edge showed their sides as one face 87 mm tall, 1.3 cubes by area:
-    # counted as one, it grouped with the top cube's face and that cube went unseen. Longer than
-    # one and a half cubes with more than one cube's area, a face is split by its length; a
-    # tilted cube's face in a bin, 75 mm long with a sliver of a neighbour, has less area.
-    long_side = np.ptp((pts - centre) @ vt[0])
-    if long_side > 1.5 * CUBE_SIZE and area > CUBE_SIZE ** 2:
+    # tower showed their sides as one face 80 to 90 mm tall and 46 to 48 mm wide, 0.98 to 1.34
+    # cubes by area: counted as one, it grouped with the top cube's face and that cube went
+    # unseen. A face longer than one and a half cubes and long and narrow (over 1.6 times as long
+    # as wide) is split by its length; a tilted cube's face in a bin, 75 by 53 mm with a sliver
+    # of a neighbour, is not.
+    long_side, short_side = np.ptp((pts - centre) @ vt[:2].T, axis=0)
+    if long_side > 1.5 * CUBE_SIZE and long_side > 1.6 * short_side:
         count = max(count, round(long_side / CUBE_SIZE))
     if count == 1:
         return [Face(normal, centre, pts, np.column_stack([us, vs]))]
