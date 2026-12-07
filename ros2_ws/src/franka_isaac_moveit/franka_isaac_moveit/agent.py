@@ -9,6 +9,8 @@ The model (Claude, through the Anthropic API) never moves the arm itself. It cal
                                             when x, y are not given
     draw(picture, x, y)                     a picture of cubes on the table, designed by the
                                             model; drawing.py checks it can be laid and lays it
+    look()                                  an image of the table from above, turned as the user
+                                            sees it: to check a picture
 
 Each tool answers in a line of text: what was done, or why it could not be ("red_2 is boxed
 in..."). The model reads it and goes on, tries another way, or tells the user. Who carries the
@@ -21,6 +23,7 @@ best, mixing up the user's left and right and swapping cubes by stacking them.
 
     python3 -m franka_isaac_moveit.agent "put the red cubes in a tower"     (with FakeTable)
 """
+import base64
 import json
 import math
 import os
@@ -55,6 +58,7 @@ x and y out so the robot finds a free place; for a single cube, call move. A too
 whether it was done or why not: when it could not, try another way (another cube of the colour,
 another order or place) or stop and say why. Asked to draw or write something, design the
 picture yourself and call draw; if it says why the picture cannot be laid, change the design.
+After drawing, look at the table: if the picture does not read as what was asked, improve it.
 The robot is slow, so do not repeat what is done.
 When the request is done, answer the user in one or two plain sentences, in their language."""
 
@@ -83,6 +87,10 @@ TOOLS = [
          'x': {'type': 'number'}, 'y': {'type': 'number'},
          'along': {'type': 'string', 'enum': ['x', 'y']}},
          'required': ['shape', 'cubes']}},
+    {'name': 'look',
+     'description': 'An image of the table from above, turned as the user sees it from their '
+                    'side: the bottom of the image is nearest the user.',
+     'input_schema': {'type': 'object', 'properties': {}}},
     {'name': 'draw',
      'description': (
          'Draw a picture with cubes lying on the table, one cube per filled cell, cells 5 cm '
@@ -146,14 +154,22 @@ def run(command, table, model=MODEL, log=print, client=None):
                 failed[key] += 1
             else:
                 result = carry_out(table, name, arguments)
-                if result.startswith('done'):
+                if isinstance(result, bytes):
+                    pass
+                elif result.startswith('done'):
                     changes += 1
-                elif name != 'see':
+                elif name not in ('see', 'look'):
                     failed[key], failed_why[key] = 1, result
-            calls.append({'tool': name, 'arguments': arguments, 'result': result,
+            text, content = result, result
+            if isinstance(result, bytes):           # an image: a PNG of the table
+                text = f'an image of the table ({len(result)} bytes)'
+                content = [{'type': 'image', 'source': {
+                    'type': 'base64', 'media_type': 'image/png',
+                    'data': base64.standard_b64encode(result).decode()}}]
+            calls.append({'tool': name, 'arguments': arguments, 'result': text,
                           'model_s': round(seconds, 1)})
-            log(f'{name}({json.dumps(arguments)}) -> {result}')
-            results.append({'type': 'tool_result', 'tool_use_id': block.id, 'content': result})
+            log(f'{name}({json.dumps(arguments)}) -> {text}')
+            results.append({'type': 'tool_result', 'tool_use_id': block.id, 'content': content})
         messages.append({'role': 'user', 'content': results})     # every result in one message
     return f'stopped after {MAX_CALLS} tool calls', calls
 
@@ -179,6 +195,8 @@ def carry_out(table, name, arguments):
                 at = [float(arguments['x']), float(arguments['y'])]
             return table.build(arguments['shape'], list(arguments['cubes']),
                                arguments.get('height'), at, arguments.get('along') or 'y')
+        if name == 'look':
+            return table.look()
         if name == 'draw':
             at = None
             if arguments.get('x') is not None and arguments.get('y') is not None:
@@ -259,6 +277,24 @@ class FakeTable:
         for name, spot in final.items():
             self.cubes[name] = list(spot)
         return f'done: a picture of {len(cubes)} cubes at ({at[0]:.2f}, {at[1]:.2f})'
+
+    def look(self):
+        """Draw the table from above as a PNG, turned as the user sees it."""
+        import cv2
+        import numpy as np
+        size, (x_low, x_high), (y_low, y_high) = 480, (0.28, 0.82), (-0.32, 0.32)
+        image = np.full((size, size, 3), 200, np.uint8)          # a grey table
+        bgr = {'red': (40, 40, 210), 'green': (60, 170, 60), 'blue': (200, 80, 40),
+               'yellow': (30, 200, 230)}
+        half = CUBE_SIZE / 2
+        for name, (x, y, level) in sorted(self.cubes.items(), key=lambda item: item[1][2]):
+            # the user's view: the far side (small x) at the top, their left (-y) at the left
+            top = int((x - half - x_low) / (x_high - x_low) * size)
+            left = int((y - half - y_low) / (y_high - y_low) * size)
+            side = int(CUBE_SIZE / (x_high - x_low) * size)
+            colour = bgr.get(name.split('_')[0], (90, 90, 90))
+            cv2.rectangle(image, (left, top), (left + side - 2, top + side - 2), colour, -1)
+        return cv2.imencode('.png', image)[1].tobytes()
 
     def aside_hint(self, cube, keep_off):
         """

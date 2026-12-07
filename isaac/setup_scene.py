@@ -110,14 +110,13 @@ LAYOUTS = {
                'green_2': ('green', 0.45, 0.20, 0)},
     'covered': {'blue_1': ('blue', 0.45, -0.10, 0), 'red_1': ('red', 0.45, -0.10, 1),
                 'blue_2': ('blue', 0.60, 0.12, 0), 'green_1': ('green', 0.38, 0.10, 0)},
-    # Fourteen cubes, 4 red, 4 blue, 3 green and 3 yellow, along the two sides at y +-0.25, the
-    # middle left free for a picture (drawing.py: 6 rows by 7 columns, out to y +-0.18; the open
-    # fingers at a picture's edge clear the cubes here).
-    'palette': {f'{colour}_{n}': (colour, x, side * 0.25, 0) for (colour, n), (x, side) in zip(
-        [('red', 1), ('blue', 1), ('green', 1), ('yellow', 1), ('red', 2), ('blue', 2),
-         ('green', 2), ('yellow', 2), ('red', 3), ('blue', 3), ('green', 3), ('yellow', 3),
-         ('red', 4), ('blue', 4)],
-        [(0.34 + i * 0.0567, side) for side in (-1, 1) for i in range(7)])},
+    # Twenty cubes, five of each colour: seven along each side at y +-0.25 and six across the
+    # user's end at x 0.75, the middle left free for a picture (drawing.py: 6 rows by 7 columns,
+    # x 0.35-0.65, y out to +-0.18; the open fingers at a picture's edge clear these cubes).
+    'palette': {f'{colour}_{n}': (colour, x, y, 0) for (colour, n), (x, y) in zip(
+        [(colour, n) for n in range(1, 6) for colour in ('red', 'blue', 'green', 'yellow')],
+        [(0.34 + i * 0.0567, side * 0.25) for side in (-1, 1) for i in range(7)]
+        + [(0.75, -0.15 + j * 0.06) for j in range(6)])},
     # Eight cubes of mixed colours along the two sides, the middle of the table left free for
     # shapes (pick_place shape:=...).
     'edges': {name: (name.split('_')[0], x, y, 0) for name, (x, y) in zip(

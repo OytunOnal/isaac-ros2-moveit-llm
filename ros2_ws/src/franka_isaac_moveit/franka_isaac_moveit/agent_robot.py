@@ -20,6 +20,8 @@ import pathlib
 import time
 from types import SimpleNamespace
 
+import cv2
+from cv_bridge import CvBridge
 from franka_isaac_moveit import agent
 from franka_isaac_moveit.agent_eval import check
 from franka_isaac_moveit.arm import Arm, TABLE_TOP
@@ -28,12 +30,15 @@ from franka_isaac_moveit.pick_place import (build_shape, CAMERA_FRAME, CUBE_SIZE
 from franka_isaac_moveit.tilted import FLAT_DEG, tilt_deg
 from franka_isaac_moveit.truth import Truth
 from moveit.planning import MoveItPy
+import numpy as np
 import rclpy
 from rclpy.node import Node
+from sensor_msgs.msg import Image
 from std_msgs.msg import Empty
 import yaml
 
 LOOK_S = 10.0       # s to wait for the camera's answer to a look
+FRESH_S = 1.0       # s after the arm stops before an image counts: one rendered after it left
 COLOURS = ('red', 'green', 'blue', 'yellow')
 
 
@@ -43,6 +48,28 @@ class RobotTable:
     def __init__(self, task: PickPlace, truth: Truth, record):
         self.task, self.truth, self.record = task, truth, record
         self.count = 0
+        self.frame = None           # the latest colour image and when it came (monotonic)
+        task.arm.node.create_subscription(
+            Image, 'camera/rgb', lambda msg: setattr(self, 'frame', (msg, time.monotonic())), 2)
+
+    def look(self):
+        """
+        Return the overhead camera's image as a PNG, the arm out of view, turned as the user sees.
+
+        The camera's image runs x (away from the robot) left to right and y (the robot's left)
+        bottom to top; turned a quarter clockwise, the far side from the user is at the top and
+        the user's left at the left, as in a picture given to draw.
+        """
+        self.task.arm.move_ready()
+        cleared = time.monotonic() + FRESH_S
+        end = cleared + LOOK_S
+        while time.monotonic() < end and (self.frame is None or self.frame[1] < cleared):
+            self.task.seen.refresh(0.1)
+        if self.frame is None or self.frame[1] < cleared:
+            return 'no image from the camera'
+        rgb = CvBridge().imgmsg_to_cv2(self.frame[0], 'rgb8')
+        turned = np.ascontiguousarray(np.rot90(rgb, -1))
+        return cv2.imencode('.png', cv2.cvtColor(turned, cv2.COLOR_RGB2BGR))[1].tobytes()
 
     def see(self):
         """Look with the arm out of the way, and list every cube the robot believes in."""
