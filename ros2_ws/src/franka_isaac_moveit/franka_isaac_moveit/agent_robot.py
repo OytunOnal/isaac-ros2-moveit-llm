@@ -11,26 +11,30 @@ Run it through the launch file, which hands MoveIt's settings to this node:
 
     ros2 launch franka_isaac_moveit agent.launch.py command:="stack the red cubes"
 """
+import argparse
 from dataclasses import asdict
 import datetime
 import json
 import os
 import pathlib
-import sys
 import time
 from types import SimpleNamespace
 
 from franka_isaac_moveit import agent
-from franka_isaac_moveit.arm import Arm
-from franka_isaac_moveit.pick_place import build_shape, CAMERA_FRAME, now_of, PickPlace, Task
+from franka_isaac_moveit.agent_eval import check
+from franka_isaac_moveit.arm import Arm, TABLE_TOP
+from franka_isaac_moveit.pick_place import (build_shape, CAMERA_FRAME, CUBE_SIZE, now_of,
+                                            PickPlace, Task)
 from franka_isaac_moveit.tilted import FLAT_DEG, tilt_deg
 from franka_isaac_moveit.truth import Truth
 from moveit.planning import MoveItPy
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Empty
+import yaml
 
 LOOK_S = 10.0       # s to wait for the camera's answer to a look
+COLOURS = ('red', 'green', 'blue')
 
 
 class RobotTable:
@@ -87,9 +91,26 @@ class RobotTable:
         return f'done: {shape} of {", ".join(cubes)} at ({args.to[0]}, {args.to[1]})'
 
 
+def truth_cubes(truth):
+    """Where Isaac's cubes truly are: name -> [x, y, level], level 0 on the table."""
+    return {name: [p.x, p.y, max(0, round((p.z - TABLE_TOP - CUBE_SIZE / 2) / CUBE_SIZE))]
+            for name, p in truth.poses().items() if name.split('_')[0] in COLOURS}
+
+
 def main():
-    command = ' '.join(a for a in sys.argv[1:] if not a.startswith('--ros-args')
-                       and not a.startswith('-') and a != 'none') or 'stack the red cubes'
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    parser.add_argument('command', nargs='?', default='none')
+    parser.add_argument('--case', default='none',
+                        help='a case of eval/agent_commands.yaml: its command, judged by its '
+                             "checks on Isaac's truth")
+    parser.add_argument('--cases', default='eval/agent_commands.yaml')
+    args, _ = parser.parse_known_args()
+    case = None
+    if args.case != 'none':
+        spec = yaml.safe_load(pathlib.Path(args.cases).read_text(encoding='utf-8'))
+        case = next(c for c in spec['cases'] if c['label'] == args.case)
+    command = case['command'] if case else (
+        args.command if args.command != 'none' else 'stack the red cubes')
     rclpy.init()
     io = Node('agent_io')
     truth = Truth(io)
@@ -105,12 +126,29 @@ def main():
             f.write(json.dumps(entry) + '\n')
 
     truth.wait_for({'panda_hand'})
-    record({'command': command, 'model': agent.MODEL})
+    truth.refresh(1.0)
+    before = truth_cubes(truth)
+    record({'command': command, 'case': args.case, 'model': agent.MODEL})
     start = time.monotonic()
     answer, calls = agent.run(command, RobotTable(task, truth, record))
-    record({'answer': answer, 'calls': calls, 'seconds': round(time.monotonic() - start, 1)})
-    print(f'answer: {answer}\n{len(calls)} tool calls in {time.monotonic() - start:.0f} s; '
-          f'record in {path}', flush=True)
+    seconds = round(time.monotonic() - start, 1)
+    record({'answer': answer, 'calls': calls, 'seconds': seconds, 'usage': agent.USAGE})
+    print(f'answer: {answer}\n{len(calls)} tool calls in {seconds:.0f} s; record in {path}',
+          flush=True)
+    if case:            # judged on where the cubes truly are, as on the fake table
+        time.sleep(1.0)
+        truth.refresh(1.0)
+        after = truth_cubes(truth)
+        failed = [c for c in case['checks'] if not check(c, after, before)]
+        if answer.startswith('stopped'):
+            failed.append('finished by itself')
+        verdict = {'case': args.case, 'command': command, 'passed': not failed,
+                   'failed_checks': failed, 'answer': answer, 'tool_calls': len(calls),
+                   'seconds': seconds, 'usage': agent.USAGE, 'record': str(path)}
+        with (out / 'agent_live.jsonl').open('a') as f:
+            f.write(json.dumps(verdict) + '\n')
+        print(f'{args.case}: {"PASS" if not failed else "FAIL " + str(failed)} in {seconds} s',
+              flush=True)
     os._exit(0)         # MoveItPy crashes the process while it is torn down; see pick_place
 
 

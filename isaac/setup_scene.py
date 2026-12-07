@@ -101,6 +101,14 @@ LAYOUTS = {
             'green_2': ('green', 0.54, -0.05, 5.8, 15, 55, 5),
             'red_3': ('red', 0.49, -0.02, 6.9, 30, 20, 60),
             'blue_3': ('blue', 0.35, 0.20, 0, 30), 'green_3': ('green', 0.65, -0.22, 0, 45)},
+    # The worlds of eval/agent_commands.yaml, for the language model's commands in Isaac:
+    # spread, seven cubes about the table; covered, a red cube on a blue one.
+    'spread': {'red_1': ('red', 0.40, -0.15, 0), 'red_2': ('red', 0.55, 0.10, 0),
+               'red_3': ('red', 0.62, -0.18, 0), 'blue_1': ('blue', 0.50, 0.00, 0),
+               'blue_2': ('blue', 0.38, 0.15, 0), 'green_1': ('green', 0.60, -0.05, 0),
+               'green_2': ('green', 0.45, 0.20, 0)},
+    'covered': {'blue_1': ('blue', 0.45, -0.10, 0), 'red_1': ('red', 0.45, -0.10, 1),
+                'blue_2': ('blue', 0.60, 0.12, 0), 'green_1': ('green', 0.38, 0.10, 0)},
     # Eight cubes of mixed colours along the two sides, the middle of the table left free for
     # shapes (pick_place shape:=...).
     'edges': {name: (name.split('_')[0], x, y, 0) for name, (x, y) in zip(

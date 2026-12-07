@@ -6,6 +6,8 @@ credentials for the Anthropic API in the environment (agent.py): an `ant auth lo
 ANTHROPIC_API_KEY.
 
     ros2 launch franka_isaac_moveit agent.launch.py command:="stack the red cubes"
+    ros2 launch franka_isaac_moveit agent.launch.py case:=n6
+        (a case of eval/agent_commands.yaml, judged on Isaac's truth)
 """
 from franka_isaac_moveit.moveit_setup import EXECUTION, moveit_config
 from launch import LaunchDescription
@@ -20,5 +22,6 @@ def generate_launch_description():
         package='franka_isaac_moveit', executable='agent_robot', name='pick_place',
         output='screen',
         parameters=[moveit_config().to_dict(), EXECUTION, {'use_sim_time': True}],
-        arguments=[LaunchConfiguration('command')])
-    return LaunchDescription([DeclareLaunchArgument('command', default_value='none'), robot])
+        arguments=[LaunchConfiguration('command'), '--case', LaunchConfiguration('case')])
+    declared = [DeclareLaunchArgument(name, default_value='none') for name in ('command', 'case')]
+    return LaunchDescription(declared + [robot])
