@@ -23,7 +23,9 @@ OLD_FRAMES = {
 }
 # isaac/setup_scene.py layouts, saved with Isaac's true poses: nine cubes spread out, in rows of
 # one colour touching, in towers (only the top of each shows), and turned by up to 45 degrees.
-LAYOUTS = ['grid9', 'rows', 'towers', 'turned']
+# redtower: towers of one colour each, as the robot sorted them. Near the table's edge, a red
+# tower's two side faces showed as one face 88 mm tall, and its top cube went unseen.
+LAYOUTS = ['grid9', 'rows', 'towers', 'turned', 'redtower']
 # Cubes under others that show enough of a side to be found: the middle of the tall tower.
 SIDE_SHOWN = {'towers': ['blue_1']}
 
