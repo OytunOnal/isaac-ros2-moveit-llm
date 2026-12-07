@@ -15,7 +15,7 @@ import pathlib
 import sys
 import time
 
-from franka_isaac_moveit.agent import FakeTable, MODEL, run
+from franka_isaac_moveit.agent import FakeTable, MODEL, run, USAGE
 import yaml
 
 SAME_SPOT = 0.010       # m: two positions this close are the same
@@ -154,6 +154,8 @@ def main():
             f.write(json.dumps(asdict(outcome)) + '\n')
     path.with_suffix('.md').write_text(table_md(outcomes, MODEL), encoding='utf-8')
     print(f'{sum(o.passed for o in outcomes)} / {len(outcomes)} passed; wrote {path}.md')
+    print(f'{USAGE["requests"]} requests, {USAGE["input_tokens"]} input and '
+          f'{USAGE["output_tokens"]} output tokens')
 
 
 if __name__ == '__main__':

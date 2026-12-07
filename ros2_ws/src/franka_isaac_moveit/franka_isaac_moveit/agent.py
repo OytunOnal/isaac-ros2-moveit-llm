@@ -34,6 +34,7 @@ EFFORT = os.environ.get('AGENT_EFFORT', 'medium')    # how hard the model thinks
 MAX_CALLS = 12          # tool calls in one command, at most: a model going round in circles stops
 CUBE_SIZE = 0.05
 AREA = ((0.33, 0.68), (-0.25, 0.25))     # m, where a cube can be set down (grasp.FREE_AREA)
+USAGE = {'input_tokens': 0, 'output_tokens': 0, 'requests': 0}     # summed over every request
 
 SYSTEM = f"""You control a robot arm that moves 5 cm cubes on a table, by calling tools.
 Coordinates are metres in the robot's frame: x points forward from the robot's base (cubes can
@@ -89,6 +90,9 @@ def ask(client, messages, model=MODEL):
         model=model, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages,
         output_config={'effort': EFFORT},
         betas=['server-side-fallback-2026-07-01'], fallbacks='default')
+    USAGE['input_tokens'] += response.usage.input_tokens
+    USAGE['output_tokens'] += response.usage.output_tokens
+    USAGE['requests'] += 1
     return response, time.monotonic() - start
 
 
