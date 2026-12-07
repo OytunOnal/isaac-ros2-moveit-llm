@@ -110,13 +110,36 @@ class RobotTable:
         self.count += 1
         args = SimpleNamespace(shape='drawing', cubes='', grid=picture, to=at or [0.0, 0.0],
                                along='y', height=0, where='given' if at else 'free')
+        before = dict(now_of(self.task))
         built, results, spots, why = build_shape(self.task, self.truth, args, self.record)
+        # Where each cube laid came from, in the order laid: clear() puts them back in reverse.
+        self.last_picture = [(r.cube, before[r.cube][:2]) for r in results
+                             if not r.error and r.cube in before]
         self.record({'drawing': picture, 'cubes': args.cubes, 'built_by_truth': built,
                      'spots': spots})
         if why:
             return why.replace('cannot build the drawing', 'cannot draw it')
         count = len(args.cubes.split(','))
         return f'done: a picture of {count} cubes at ({args.to[0]}, {args.to[1]})'
+
+    def clear(self):
+        """
+        Put the last picture's cubes back where they came from, the last laid first.
+
+        Taken off in reverse, each cube has its remaining neighbours on one axis, as when it was
+        laid, so the fingers fit.
+        """
+        picture = getattr(self, 'last_picture', None)
+        if not picture:
+            return 'there is no picture to clear'
+        for name, spot in reversed(picture):
+            self.count += 1
+            result = self.task.run(Task(f'clear{self.count}', name, to=list(spot)))
+            self.record(result)
+            if result.error:
+                return f'could not put {name} back: {result.error}'
+        self.last_picture = None
+        return f'done: the {len(picture)} cubes of the picture are back where they came from'
 
     def build(self, shape, cubes, height, at, along):
         self.count += 1

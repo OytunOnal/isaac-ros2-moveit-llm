@@ -11,6 +11,8 @@ The model (Claude, through the Anthropic API) never moves the arm itself. It cal
                                             model; drawing.py checks it can be laid and lays it
     look()                                  an image of the table from above, turned as the user
                                             sees it: to check a picture
+    clear()                                 the last picture's cubes back where they came from,
+                                            to draw it again
 
 Each tool answers in a line of text: what was done, or why it could not be ("red_2 is boxed
 in..."). The model reads it and goes on, tries another way, or tells the user. Who carries the
@@ -35,7 +37,9 @@ import anthropic
 from franka_isaac_moveit import drawing, grasp, shapes
 
 MODEL = os.environ.get('AGENT_MODEL', 'claude-opus-5-5')
-EFFORT = os.environ.get('AGENT_EFFORT', 'medium')    # how hard the model thinks (it always does)
+# How hard the model thinks (it always does). On the fake table, high did all 24 commands, its
+# pictures recognisable to a blind judge 6 of 6; medium 5 of 6, with more tokens.
+EFFORT = os.environ.get('AGENT_EFFORT', 'high')
 MAX_CALLS = 12          # tool calls in one command, at most: a model going round in circles stops
 CUBE_SIZE = 0.05
 AREA = ((0.33, 0.68), (-0.25, 0.25))     # m, where a cube can be set down (grasp.FREE_AREA)
@@ -58,7 +62,8 @@ x and y out so the robot finds a free place; for a single cube, call move. A too
 whether it was done or why not: when it could not, try another way (another cube of the colour,
 another order or place) or stop and say why. Asked to draw or write something, design the
 picture yourself and call draw; if it says why the picture cannot be laid, change the design.
-After drawing, look at the table: if the picture does not read as what was asked, improve it.
+After drawing, look at the table: if the picture does not read as what was asked, clear it and
+draw a better one.
 The robot is slow, so do not repeat what is done.
 When the request is done, answer the user in one or two plain sentences, in their language."""
 
@@ -90,6 +95,10 @@ TOOLS = [
     {'name': 'look',
      'description': 'An image of the table from above, turned as the user sees it from their '
                     'side: the bottom of the image is nearest the user.',
+     'input_schema': {'type': 'object', 'properties': {}}},
+    {'name': 'clear',
+     'description': "Take the last picture's cubes off and put them back where they came from, "
+                    'to draw a new picture there.',
      'input_schema': {'type': 'object', 'properties': {}}},
     {'name': 'draw',
      'description': (
@@ -197,6 +206,8 @@ def carry_out(table, name, arguments):
                                arguments.get('height'), at, arguments.get('along') or 'y')
         if name == 'look':
             return table.look()
+        if name == 'clear':
+            return table.clear()
         if name == 'draw':
             at = None
             if arguments.get('x') is not None and arguments.get('y') is not None:
@@ -274,9 +285,17 @@ class FakeTable:
             final = shapes.expected('drawing', cubes, at, 'y', grid=picture)
         except shapes.ShapeError as error:
             return f'cannot draw it: {error}'
+        self.last_picture = {name: list(self.cubes[name]) for name in final}
         for name, spot in final.items():
             self.cubes[name] = list(spot)
         return f'done: a picture of {len(cubes)} cubes at ({at[0]:.2f}, {at[1]:.2f})'
+
+    def clear(self):
+        if not getattr(self, 'last_picture', None):
+            return 'there is no picture to clear'
+        self.cubes.update(self.last_picture)
+        count, self.last_picture = len(self.last_picture), None
+        return f'done: the {count} cubes of the picture are back where they came from'
 
     def look(self):
         """Draw the table from above as a PNG, turned as the user sees it."""
