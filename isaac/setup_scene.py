@@ -8,6 +8,9 @@ which creates /Franka on a low table and /ActionGraph. Safe to run again; it put
     python isaacsim_send.py --file isaac/setup_scene.py --arg fit_table=no   (leave the table as loaded)
     python isaacsim_send.py --file isaac/setup_scene.py --arg layout=grid9   (see LAYOUTS)
     python isaacsim_send.py --file isaac/setup_scene.py --arg layout=drop --arg seed=3   (see dropped)
+    python isaacsim_send.py --file isaac/setup_scene.py --arg cubes_json=C:/path/cubes.json
+        (cubes where a JSON file puts them: name -> [colour, x, y, level]; e.g. a picture to see
+         before the robot lays it)
 
 It does nine things:
   1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's joint
@@ -442,7 +445,11 @@ if stage.GetPrimAtPath(f'{ROBOT}/panda_hand/{RIGHT}').HasAPI(PhysxSchema.PhysxMi
     drive_fingers_one_by_one(stage)
 mirror_finger_targets()
 layout_name = str(layout) if 'layout' in dir() else 'classic'     # noqa: F821  (an --arg)
-if layout_name == 'drop':
+if 'cubes_json' in dir():               # noqa: F821  (an --arg: name -> [colour, x, y, level])
+    import json
+    with open(str(cubes_json), encoding='utf-8') as file:      # noqa: F821
+        cubes = place_cubes(stage, {n: tuple(v) for n, v in json.load(file).items()})
+elif layout_name == 'drop':
     drop_seed = int(seed) if 'seed' in dir() else 0                # noqa: F821  (an --arg)
     cubes = place_cubes(stage, dropped(drop_seed))
 else:

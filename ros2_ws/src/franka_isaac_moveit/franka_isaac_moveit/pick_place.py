@@ -657,12 +657,14 @@ def plan_shape(task: PickPlace, args):
         raise ShapeError(f'no cube called {error}') from None
 
 
-def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None):
+def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
+                stop=lambda: False):
     """
     Plan the shape, build it cube by cube, and judge it; return (built, results, spots, why).
 
     The cubes go down in any order their waits allow, the one free to grip first, and building
-    stops at the first task that fails (`why`: its reason, as the robot knows it). `built` and
+    stops at the first task that fails (`why`: its reason, as the robot knows it), or when `stop`
+    turns true between two cubes (the user stopped the robot). `built` and
     `spots` are by Isaac's truth, for the record; each task's result goes to `record` as it ends.
     """
     try:
@@ -678,6 +680,9 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None)
                       args.height, grid)
     results, done, why = [], set(), ''
     while jobs:
+        if stop():
+            why = f'stopped by the user, {len(done)} of {len(done) + len(jobs)} cubes laid'
+            break
         job = next_job(task, jobs, waits, done)
         jobs.remove(job)
         results.append(task.run(job))

@@ -48,6 +48,7 @@ class RobotTable:
     def __init__(self, task: PickPlace, truth: Truth, record):
         self.task, self.truth, self.record = task, truth, record
         self.count = 0
+        self.stop = lambda: False   # true: the user stopped the robot, between two cubes
         self.frame = None           # the latest colour image and when it came (monotonic)
         task.arm.node.create_subscription(
             Image, 'camera/rgb', lambda msg: setattr(self, 'frame', (msg, time.monotonic())), 2)
@@ -111,7 +112,8 @@ class RobotTable:
         args = SimpleNamespace(shape='drawing', cubes='', grid=picture, to=at or [0.0, 0.0],
                                along='y', height=0, where='given' if at else 'free')
         before = dict(now_of(self.task))
-        built, results, spots, why = build_shape(self.task, self.truth, args, self.record)
+        built, results, spots, why = build_shape(self.task, self.truth, args, self.record,
+                                                 self.stop)
         # Where each cube laid came from, in the order laid: clear() puts them back in reverse.
         self.last_picture = [(r.cube, before[r.cube][:2]) for r in results
                              if not r.error and r.cube in before]
@@ -132,7 +134,10 @@ class RobotTable:
         picture = getattr(self, 'last_picture', None)
         if not picture:
             return 'there is no picture to clear'
-        for name, spot in reversed(picture):
+        for done, (name, spot) in enumerate(reversed(picture)):
+            if self.stop():
+                self.last_picture = picture[:len(picture) - done]
+                return f'stopped by the user, {done} of {len(picture)} cubes put back'
             self.count += 1
             result = self.task.run(Task(f'clear{self.count}', name, to=list(spot)))
             self.record(result)
@@ -146,7 +151,8 @@ class RobotTable:
         args = SimpleNamespace(shape=shape, cubes=','.join(cubes), to=at or [0.0, 0.0],
                                along=along, height=height or 0,
                                where='given' if at else 'free')
-        built, results, spots, why = build_shape(self.task, self.truth, args, self.record)
+        built, results, spots, why = build_shape(self.task, self.truth, args, self.record,
+                                                 self.stop)
         self.record({'shape': shape, 'cubes': cubes, 'built_by_truth': built, 'spots': spots})
         if why:
             return why

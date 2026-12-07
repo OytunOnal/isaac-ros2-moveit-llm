@@ -45,6 +45,7 @@ EFFORT = os.environ.get('AGENT_EFFORT', 'high')
 MAX_CALLS = 30
 CUBE_SIZE = 0.05
 AREA = ((0.33, 0.68), (-0.25, 0.25))     # m, where a cube can be set down (grasp.FREE_AREA)
+STOPPED = 'stopped: the user stopped the robot'
 USAGE = {'input_tokens': 0, 'output_tokens': 0, 'requests': 0}     # summed over every request
 
 SYSTEM = f"""You control a robot arm that moves 5 cm cubes on a table, by calling tools.
@@ -134,18 +135,31 @@ def ask(client, messages, model=MODEL):
     return response, time.monotonic() - start
 
 
-def run(command, table, model=MODEL, log=print, client=None):
+def run(command, table, model=MODEL, log=print, client=None, history=None,
+        stop=lambda: False, starting=lambda name, arguments: None):
     """
     Carry out one command: the model calls tools on `table` until it answers in words.
 
     Return (answer, calls): the model's last words and every tool call with its result.
+    `history`, a list, is the conversation so far and grows by this command's turns: given, the
+    model knows what was said and done before ("now move it a little left"). `stop` is asked
+    before each request and tool call: true, the command ends there. `starting` is told of each
+    tool call before it is carried out.
     """
     client = client or anthropic.Anthropic()
-    messages = [{'role': 'user', 'content': command}]
+    messages = [] if history is None else history
+    forget_images(messages)
+    if messages and messages[-1]['role'] == 'user':     # the last command ended between turns
+        messages[-1]['content'] = as_blocks(messages[-1]['content']) + [
+            {'type': 'text', 'text': command}]
+    else:
+        messages.append({'role': 'user', 'content': command})
     calls = []
     failed, failed_why = {}, {}     # calls that failed, and why: told, not carried out, again
     changes = 0     # moves done: a call that failed may work once the table has changed
     while len(calls) < MAX_CALLS:
+        if stop():
+            return STOPPED, calls
         response, seconds = ask(client, messages, model)
         if response.stop_reason == 'refusal':
             return 'stopped: the model declined the request', calls
@@ -153,17 +167,25 @@ def run(command, table, model=MODEL, log=print, client=None):
         wanted = [b for b in response.content if b.type == 'tool_use']
         if not wanted:
             return ' '.join(b.text for b in response.content if b.type == 'text').strip(), calls
-        results = []
+        results, ending = [], None
         for block in wanted:
             name, arguments = block.name, dict(block.input or {})
             key = (name, json.dumps(arguments, sort_keys=True), changes)
-            if failed.get(key, 0) >= 2:     # a model that keeps trying the same thing stops
-                return f'stopped: {name} failed the same way three times', calls
-            if key in failed:
+            # Every tool call is answered, even when the command ends: the conversation can go on.
+            if ending:
+                result = 'not done: the command ended'
+            elif failed.get(key, 0) >= 2:   # a model that keeps trying the same thing stops
+                ending = f'stopped: {name} failed the same way three times'
+                result = 'not done: tried the same way three times'
+            elif stop():
+                ending = STOPPED
+                result = 'not done: the user stopped the robot'
+            elif key in failed:
                 result = (f'you already tried exactly this and it failed '
                           f'({failed_why[key]}): change something, or stop and say why')
                 failed[key] += 1
             else:
+                starting(name, arguments)
                 result = carry_out(table, name, arguments)
                 if isinstance(result, bytes):
                     pass
@@ -182,7 +204,46 @@ def run(command, table, model=MODEL, log=print, client=None):
             log(f'{name}({json.dumps(arguments)}) -> {text}')
             results.append({'type': 'tool_result', 'tool_use_id': block.id, 'content': content})
         messages.append({'role': 'user', 'content': results})     # every result in one message
+        if ending or stop():
+            return ending or STOPPED, calls
     return f'stopped after {MAX_CALLS} tool calls', calls
+
+
+def close_open_calls(messages, why):
+    """
+    Answer the tool calls of the last turn, if an error ended the command before they were.
+
+    Without an answer for each, the API refuses the conversation from then on.
+    """
+    if not messages or messages[-1]['role'] != 'assistant':
+        return
+    open_calls = [b for b in messages[-1]['content']
+                  if getattr(b, 'type', None) == 'tool_use' or
+                  (isinstance(b, dict) and b.get('type') == 'tool_use')]
+    if open_calls:
+        messages.append({'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': getattr(b, 'id', None) or b['id'],
+             'content': f'not done: {why}'} for b in open_calls]})
+
+
+def as_blocks(content):
+    """Return a message's content as a list of blocks."""
+    return [{'type': 'text', 'text': content}] if isinstance(content, str) else list(content)
+
+
+def forget_images(messages):
+    """
+    Put a line of text in place of every image of the table sent before.
+
+    An old image tells the model nothing it cannot see again, and each costs about as much as a
+    page of text.
+    """
+    for message in messages:
+        if message['role'] != 'user' or isinstance(message['content'], str):
+            continue
+        for block in message['content']:
+            if block.get('type') == 'tool_result' and isinstance(block.get('content'), list):
+                block['content'] = 'an image of the table, from earlier'
 
 
 def carry_out(table, name, arguments):
