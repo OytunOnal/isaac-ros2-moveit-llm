@@ -12,7 +12,8 @@ relative to panda_link0, in the same form as Isaac's ground truth, so pick_place
 positions from either. Only then: pick_place asks once the arm is out of the camera's view, as a
 frame with the arm in it hid cubes and mixed up their names. A cube out of sight is not published,
 and readers keep its last pose; cubes known to be under a cube seen come out as unknown_1... The
-robot reports each cube it put down on /cube_moved, so the tracker looks for it there.
+robot reports each cube it put down on /cube_moved, so the tracker looks for it there. A message
+on /reset_tracker makes it forget every cube, for a scene set up anew.
 
     ros2 run franka_isaac_moveit cube_finder
 """
@@ -157,6 +158,8 @@ def main():
 
     node.create_subscription(Empty, 'look_request',
                              lambda m: state.__setitem__('asked', time.monotonic()), 10)
+    # A new scene (setup_scene.py run again) without restarting MoveIt: forget the cubes.
+    node.create_subscription(Empty, 'reset_tracker', lambda m: tracker.reset(), 10)
     node.create_subscription(TFMessage, 'cube_moved', on_moved, 10)
     node.create_subscription(TFMessage, 'isaac_truth_tf', on_truth, 10)
     node.create_subscription(CameraInfo, 'camera/camera_info',

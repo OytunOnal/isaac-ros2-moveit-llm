@@ -44,6 +44,11 @@ class Tracker:
         self.cubes = {}     # name -> Cube
         self._frame = []    # every cube in the frame being taken in
 
+    def reset(self):
+        """Forget every cube: the scene was set up anew, and the names start again."""
+        self.cubes.clear()
+        self._frame = []
+
     def update(self, seen):
         """Take one frame's cubes (cube_finder.Seen); return the named cubes it shows."""
         for cube in self.cubes.values():

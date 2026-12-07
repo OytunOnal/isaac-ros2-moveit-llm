@@ -625,15 +625,23 @@ def plan_shape(task: PickPlace, args):
                 raise ShapeError(f'the camera does not see {", ".join(hidden)}')
     now = now_of(task)
     grid = getattr(args, 'grid', None)
-    if args.shape == 'drawing':
-        args.cubes = ','.join(drawing_cubes(grid, now))
     # A cube the arm cannot reach is found now, not at its task with the shape half built: one
     # dropped 0.27 m from the base had no posture where the line down to it starts.
     start = FINGERTIP + TIP_CLEARANCE - CUBE_SIZE / 2 + APPROACH
-    out_of_reach = [name for name in args.cubes.split(',') if name in now
-                    and not task.arm.reachable(task.seen.pose(name), start)]
-    if out_of_reach:
-        raise ShapeError(f'the arm cannot reach {", ".join(out_of_reach)}')
+    unreachable = set()
+    for _ in range(4):
+        if args.shape == 'drawing':     # the cubes are the robot's to choose: those it reaches
+            usable = {n: xy for n, xy in now.items() if n not in unreachable}
+            args.cubes = ','.join(drawing_cubes(grid, usable))
+        out_of_reach = [name for name in args.cubes.split(',') if name in now
+                        and not task.arm.reachable(task.seen.pose(name), start)]
+        if not out_of_reach:
+            break
+        if args.shape != 'drawing':
+            raise ShapeError(f'the arm cannot reach {", ".join(out_of_reach)}')
+        unreachable.update(out_of_reach)
+    else:
+        raise ShapeError(f'the arm cannot reach {", ".join(sorted(unreachable))}')
     if args.where == 'free':                    # the robot picks where the shape stands
         at = free_place(args.shape, args.cubes.split(','), args.along, now, height=args.height,
                         grid=grid)

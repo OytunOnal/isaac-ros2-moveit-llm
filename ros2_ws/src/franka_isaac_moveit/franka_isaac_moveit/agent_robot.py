@@ -194,6 +194,12 @@ def main():
     start = time.monotonic()
     answer, calls = agent.run(command, RobotTable(task, truth, record))
     seconds = round(time.monotonic() - start, 1)
+    # Ready at the end: out of the camera's view, and where the controller holds the arm when
+    # setup_scene.py next puts it at ready without MoveIt restarting.
+    try:
+        task.arm.move_ready()
+    except RuntimeError as error:
+        print(f'not back at ready: {error}', flush=True)
     record({'answer': answer, 'calls': calls, 'seconds': seconds, 'usage': agent.USAGE})
     print(f'answer: {answer}\n{len(calls)} tool calls in {seconds:.0f} s; record in {path}',
           flush=True)
@@ -206,10 +212,12 @@ def main():
             failed.append('finished by itself')
         verdict = {'case': args.case, 'command': command, 'passed': not failed,
                    'failed_checks': failed, 'answer': answer, 'tool_calls': len(calls),
-                   'seconds': seconds, 'usage': agent.USAGE, 'record': str(path)}
+                   'seconds': seconds, 'usage': agent.USAGE, 'record': str(path),
+                   'judge': getattr(check, 'last_guess', None)}
         with (out / 'agent_live.jsonl').open('a') as f:
             f.write(json.dumps(verdict) + '\n')
-        print(f'{args.case}: {"PASS" if not failed else "FAIL " + str(failed)} in {seconds} s',
+        print(f'{args.case}: {"PASS" if not failed else "FAIL " + str(failed)} in {seconds} s'
+              + (f'; a blind judge sees: {verdict["judge"]}' if verdict['judge'] else ''),
               flush=True)
     os._exit(0)         # MoveItPy crashes the process while it is torn down; see pick_place
 

@@ -24,8 +24,8 @@ worlds:
     blue_1: [0.45, -0.10, 0]
     blue_2: [0.60, 0.12, 0]
     green_1: [0.38, 0.10, 0]
-  # Twenty cubes, five of each colour, along the sides and across the user's end, the middle
-  # free for a picture: isaac/setup_scene.py palette.
+  # Twenty cubes, five of each colour, along the sides, six of them on top of others, the
+  # middle free for a picture: isaac/setup_scene.py palette.
   palette:
     red_1: [0.34, -0.25, 0]
     blue_1: [0.3967, -0.25, 0]
@@ -41,12 +41,12 @@ worlds:
     yellow_3: [0.5668, 0.25, 0]
     red_4: [0.6235, 0.25, 0]
     blue_4: [0.6802, 0.25, 0]
-    green_4: [0.75, -0.15, 0]
-    yellow_4: [0.75, -0.09, 0]
-    red_5: [0.75, -0.03, 0]
-    blue_5: [0.75, 0.03, 0]
-    green_5: [0.75, 0.09, 0]
-    yellow_5: [0.75, 0.15, 0]
+    green_4: [0.3967, -0.25, 1]
+    yellow_4: [0.5101, -0.25, 1]
+    red_5: [0.6235, -0.25, 1]
+    blue_5: [0.3967, 0.25, 1]
+    green_5: [0.5101, 0.25, 1]
+    yellow_5: [0.6235, 0.25, 1]
 cases:
   - {label: n1, world: spread, command: 'Put the red cube nearest the robot on the blue cube in the middle.',
      checks: [{rests_on: [red_1, blue_1]}]}

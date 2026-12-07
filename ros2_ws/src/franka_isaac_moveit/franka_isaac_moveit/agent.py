@@ -40,7 +40,9 @@ MODEL = os.environ.get('AGENT_MODEL', 'claude-opus-5-5')
 # How hard the model thinks (it always does). On the fake table, high did all 24 commands, its
 # pictures recognisable to a blind judge 6 of 6; medium 5 of 6, with more tokens.
 EFFORT = os.environ.get('AGENT_EFFORT', 'high')
-MAX_CALLS = 12          # tool calls in one command, at most: a model going round in circles stops
+# Tool calls in one command, at most: a model going round in circles stops. 12 was too few for a
+# picture laid cube by cube with move, or cleared and drawn again.
+MAX_CALLS = 30
 CUBE_SIZE = 0.05
 AREA = ((0.33, 0.68), (-0.25, 0.25))     # m, where a cube can be set down (grasp.FREE_AREA)
 USAGE = {'input_tokens': 0, 'output_tokens': 0, 'requests': 0}     # summed over every request

@@ -94,3 +94,11 @@ def test_a_copy_remembered_where_a_cube_is_seen_is_forgotten():
     assert set(tracker.cubes) == {'red_1', 'red_2'}
     shown = names(tracker.update([seen('red', 0.56, 0.22)]))
     assert set(shown) == {'red_1'} and set(tracker.cubes) == {'red_1'}
+
+
+def test_a_reset_forgets_every_cube_and_names_start_again():
+    tracker = Tracker()
+    tracker.update([seen('red', 0.35, 0.0), seen('red', 0.5, 0.0)])
+    tracker.reset()
+    assert tracker.cubes == {}
+    assert set(names(tracker.update([seen('red', 0.6, 0.2)]))) == {'red_1'}
