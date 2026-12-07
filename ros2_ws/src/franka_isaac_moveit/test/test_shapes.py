@@ -73,16 +73,26 @@ def test_no_free_place_on_a_full_table():
     assert free_place('tower', ['red_1'], 'y', {**now, 'red_1': (0.9, 0.0)}) is None
 
 
-def test_stacks_make_towers_per_colour_side_by_side_a_cell_apart_between_colours():
+def test_stacks_make_towers_per_colour_side_by_side_two_cells_apart_between_colours():
     cubes = ['red_1', 'blue_1', 'red_2', 'red_3', 'blue_2', 'green_1']
     final = expected('stacks', cubes, AT, along='y', height=2)
     assert final['red_2'][2] == 1 and final['red_3'][2] == 0 and final['blue_2'][2] == 1
     ys = sorted({round(v[1], 4) for v in final.values()})
     assert len(ys) == 4                     # red, red, blue, green towers
     steps = [round(b - a, 4) for a, b in zip(ys, ys[1:])]
-    assert steps == [round(STEP, 4), round(2 * STEP, 4), round(2 * STEP, 4)]
+    assert steps == [round(STEP, 4), round(3 * STEP, 4), round(3 * STEP, 4)]
     tasks = plan('stacks', cubes, AT, height=2)
     assert {t['cube']: t.get('onto') for t in tasks}['red_2'] == 'red_1'
+
+
+def test_towers_by_colour_go_to_the_robots_side_when_it_is_free():
+    # The spread layout of eval/agent_commands.yaml: the middle taken, the robot's side free.
+    now = {'red_1': (0.40, -0.15), 'red_2': (0.55, 0.10), 'red_3': (0.62, -0.18),
+           'blue_1': (0.50, 0.00), 'blue_2': (0.38, 0.15), 'green_1': (0.60, -0.05),
+           'green_2': (0.45, 0.20)}
+    at = free_place('stacks', list(now), 'y', now, height=3)
+    assert at is not None and at[0] < 0.45      # not out at the far side, as before
+    assert free_place('tower', ['red_1'], 'y', now) != at     # other shapes: near the middle
 
 
 def test_stacks_need_a_height():

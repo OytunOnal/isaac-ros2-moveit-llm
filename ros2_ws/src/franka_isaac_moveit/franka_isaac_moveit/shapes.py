@@ -28,6 +28,14 @@ STEP = CUBE_SIZE + GAP
 # 68.5 mm from its centre (grasp.py); the next row's cubes must stay clear of them.
 ROW_APART = 0.10
 APART = CUBE_SIZE * math.sqrt(2) + 0.005    # m: two cubes turned any way this far apart miss
+# Empty cells between towers of two colours in `stacks`. With one (towers 102 mm apart), a cube
+# lowered beside a tower three high was stopped 74 mm above its goal, twice, and the second time
+# the tower fell: the hand is about 20 cm wide along the fingers. Two leave 153 mm.
+STACKS_GAP = 2
+# Where a shape goes when the robot picks the place: the free place nearest this. Towers by
+# colour go to the robot's side of the table, where the arm reaches easily, and leave the middle
+# free; at the far side (x 0.65) the hand came down beside them in cramped postures.
+NEAR = {'stacks': (0.38, 0.0)}
 KINDS = ('row', 'tower', 'pyramid', 'sort', 'stacks', 'drawing')
 
 
@@ -105,10 +113,10 @@ def waits_for(kind, cubes, at, along='y', cubes_now=None, height=None, grid=None
             for cube, goal in goals.items()}
 
 
-def free_place(kind, cubes, along, cubes_now, near=(0.50, 0.0), area=((0.33, 0.68), (-0.25, 0.25)),
+def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0.25, 0.25)),
                clear=0.10, step=0.01, height=None, grid=None):
     """
-    Return where the shape can stand, the free place nearest `near`, or None.
+    Return where the shape can stand, the free place nearest `near` (NEAR, or the middle), or None.
 
     Every spot of the shape must lie in `area` (where a cube can be set down, as grasp.FREE_AREA),
     the shape must plan (no spot taken), and the cubes must stand `clear` of every spot, leaving
@@ -117,6 +125,7 @@ def free_place(kind, cubes, along, cubes_now, near=(0.50, 0.0), area=((0.33, 0.6
     and the first of them boxed in the next.
     """
     (x_low, x_high), (y_low, y_high) = area
+    near = near or NEAR.get(kind, (0.50, 0.0))
     centres = [(x_low + i * step, y_low + j * step)
                for i in range(round((x_high - x_low) / step) + 1)
                for j in range(round((y_high - y_low) / step) + 1)]
@@ -185,10 +194,10 @@ def layout(kind, cubes, at, along='y', height=None, grid=None):
         for name in dict.fromkeys(colour(c) for c in cubes):
             members = [c for c in cubes if colour(c) == name]
             towers += [(name, members[i:i + height]) for i in range(0, len(members), height)]
-        cells, last = [], None      # a cell per tower, and an empty one between colours
+        cells, last = [], None      # a cell per tower, and empty ones between colours
         for name, _ in towers:
             if last is not None and name != last:
-                cells.append(None)
+                cells += [None] * STACKS_GAP
             cells.append(name)
             last = name
         places = iter(spot for spot, cell in zip(spots(len(cells), at, along), cells) if cell)
