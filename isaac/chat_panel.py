@@ -13,7 +13,8 @@ plain std_msgs, the same on both sides):
     agent/status   <-  what the robot is doing agent/reply <-  the model's answer
     agent/state    <-  idle or busy, every 2 s (none for a while: the agent is not running)
 
-Sending it again replaces the panel. ROS messages are taken in once a frame, on Kit's own loop,
+Sending it again clears the messages and leaves the window where it was put; with
+`--arg fresh=1` it builds the panel anew (after a change to this file). ROS messages are taken in once a frame, on Kit's own loop,
 so the panel is only ever changed from the main thread.
 """
 import asyncio
@@ -136,7 +137,11 @@ class ChatPanel:
 
 
 old = getattr(builtins, '_robot_chat_panel', None)
-if old:
-    old.destroy()
-builtins._robot_chat_panel = ChatPanel()
-print('chat panel open')
+if old and old.window.visible and 'fresh' not in dir():
+    old.messages.clear()        # the window stays where the user docked it
+    print('chat panel cleared')
+else:
+    if old:
+        old.destroy()
+    builtins._robot_chat_panel = ChatPanel()
+    print('chat panel open')
