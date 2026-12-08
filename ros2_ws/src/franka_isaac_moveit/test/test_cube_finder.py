@@ -4,7 +4,7 @@ import math
 import pathlib
 
 import cv2
-from franka_isaac_moveit.cube_finder import find_cubes, once_each
+from franka_isaac_moveit.cube_finder import find_cubes, once_each, scaled_intrinsics
 from franka_isaac_moveit.pose6d import Seen3d
 import numpy as np
 import pytest
@@ -26,7 +26,9 @@ OLD_FRAMES = {
 # redtower and neartowers: towers of one colour each, as the robot sorted them, at the far side
 # and at the robot's side. A tower's two side faces showed as one face 87 to 90 mm tall, and its
 # top cube went unseen.
-LAYOUTS = ['grid9', 'rows', 'towers', 'turned', 'redtower', 'neartowers']
+# hirow: three yellow and two red cubes along the sides, at 1280 x 960; the far yellow's top
+# edge showed as a face 66 mm long seen edge-on, and the cube was lost.
+LAYOUTS = ['grid9', 'rows', 'towers', 'turned', 'redtower', 'neartowers', 'hirow']
 # Cubes under others that show enough of a side to be found: the middle of the tall tower, and
 # the bottom of two towers by the robot's side.
 SIDE_SHOWN = {'towers': ['blue_1'], 'neartowers': ['red_1', 'blue_2']}
@@ -41,7 +43,7 @@ def visible(frame):
         return [(c, x, y, RESTING_Z, 0, 0.0) for c, (x, y) in OLD_FRAMES[frame].items()]
     truth = json.loads((DATA / f'{frame}_truth.json').read_text())
     cubes = [(name.split('_')[0], *pose[:3], yaw(*pose[3:]), name) for name, pose in truth.items()
-             if '_' in name and name.split('_')[0] in ('red', 'green', 'blue')]
+             if '_' in name and name.split('_')[0] in ('red', 'green', 'blue', 'yellow')]
     tops = [c[:5] for c in cubes if c[5] in SIDE_SHOWN.get(frame, []) or not any(
         math.hypot(o[1] - c[1], o[2] - c[2]) < CUBE_SIZE / 2 and o[3] > c[3] + CUBE_SIZE / 2
         for o in cubes)]
@@ -69,7 +71,8 @@ def yaw_gap(a, b):
 def test_every_visible_cube_within_a_millimetre_and_a_half(frame):
     rgb = cv2.cvtColor(cv2.imread(str(DATA / f'{frame}_rgb.png')), cv2.COLOR_BGR2RGB)
     depth = np.load(DATA / f'{frame}_depth.npz')['depth']
-    found = find_cubes(rgb, depth, INTRINSICS, CAMERA_ROTATION, CAMERA_POSITION)
+    k = scaled_intrinsics(INTRINSICS, (640, 480), (depth.shape[1], depth.shape[0]))
+    found = find_cubes(rgb, depth, k, CAMERA_ROTATION, CAMERA_POSITION)
     expected = visible(frame)
     assert len(found) == len(expected), [(c.colour, round(c.x, 3), round(c.y, 3)) for c in found]
     for colour, x, y, z, level, true_yaw in expected:
@@ -90,3 +93,23 @@ def test_a_cube_found_twice_counts_once_keeping_the_fuller_find():
                       cube('red', 0.62, 700)])
     assert sorted((c.colour, c.centre[0], c.pixels) for c in kept) == [
         ('blue', 0.56, 500), ('red', 0.565, 800), ('red', 0.62, 700)]
+
+
+def test_intrinsics_for_images_of_another_resolution():
+    k = scaled_intrinsics(INTRINSICS, (640, 480), (1280, 960))
+    assert k[0, 0] == pytest.approx(2 * INTRINSICS[0, 0])
+    assert k[1, 1] == pytest.approx(2 * INTRINSICS[1, 1])
+    assert (k[0, 2], k[1, 2], k[2, 2]) == (640, 480, 1)
+    assert np.array_equal(scaled_intrinsics(INTRINSICS, (640, 480), (640, 480)), INTRINSICS)
+
+
+@pytest.mark.parametrize('frame', ['grid9'])
+def test_the_same_scene_at_twice_the_resolution(frame):
+    rgb = cv2.cvtColor(cv2.imread(str(DATA / f'{frame}_rgb.png')), cv2.COLOR_BGR2RGB)
+    depth = np.load(DATA / f'{frame}_depth.npz')['depth']
+    big_rgb = cv2.resize(rgb, (1280, 960), interpolation=cv2.INTER_NEAREST)
+    big_depth = cv2.resize(depth, (1280, 960), interpolation=cv2.INTER_NEAREST)
+    k = scaled_intrinsics(INTRINSICS, (640, 480), (1280, 960))
+    small = find_cubes(rgb, depth, INTRINSICS, CAMERA_ROTATION, CAMERA_POSITION)
+    big = find_cubes(big_rgb, big_depth, k, CAMERA_ROTATION, CAMERA_POSITION)
+    assert len(big) == len(small)

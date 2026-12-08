@@ -107,6 +107,23 @@ def order(cells):
     return result
 
 
+def beside(cell, placed):
+    """
+    Return where a cube goes for `cell` (x, y on the grid), from where its neighbours are now.
+
+    `placed` lists (cell, now) of the cubes already down: their grid spot and where the camera
+    sees them. Each neighbour next to `cell` (one step along a row or column) says the cube goes
+    at its own place plus the grid's step between them; the cube goes at the middle of what
+    they say. With none next to it, at `cell`. A neighbour pushed 1.3 mm by a later pick left
+    a cube set at its grid spot overlapping it, where the 1 mm gap should have been.
+    """
+    said = [(now[0] + cell[0] - at[0], now[1] + cell[1] - at[1]) for at, now in placed
+            if abs(math.dist(at[:2], cell[:2]) - STEP) < STEP / 4]
+    if not said:
+        return tuple(cell[:2])
+    return (sum(s[0] for s in said) / len(said), sum(s[1] for s in said) / len(said))
+
+
 def nudged(spot, neighbours, by):
     """
     Return `spot` moved `by` metres away from the cubes in `neighbours` next to it.

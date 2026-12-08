@@ -56,6 +56,18 @@ def find_cubes(rgb, depth, intrinsics, camera_rotation, camera_position):
     return [as_seen(cube) for cube in once_each(found)]
 
 
+def scaled_intrinsics(k, info_size, image_size):
+    """
+    Return the intrinsics `k`, given for images of `info_size` (w, h), for images of `image_size`.
+
+    The same lens at another resolution: focal lengths and centre scale with the pixels. Isaac's
+    camera_info kept the first resolution of a running session (640 x 480) after the camera's
+    images went to 1280 x 960; taken as they came, every point fell wrong and no cube was found.
+    """
+    sx, sy = image_size[0] / info_size[0], image_size[1] / info_size[1]
+    return np.diag([sx, sy, 1.0]) @ np.asarray(k, float)
+
+
 def once_each(found):
     """
     Keep one of any two cubes of a colour found closer than half a cube: they are one cube.
@@ -139,9 +151,16 @@ def main():
         if asked is None or time.monotonic() < asked + FRESH_AFTER_S:
             return                                      # only frames asked for: see the docstring
         state['asked'] = None
+        rgb = bridge.imgmsg_to_cv2(msg, 'rgb8')
+        k, info_size = state['k']
+        image_size = (rgb.shape[1], rgb.shape[0])
+        if image_size != info_size and not state.get('told'):
+            print(f'cube_finder: images are {image_size[0]}x{image_size[1]}, camera_info says '
+                  f'{info_size[0]}x{info_size[1]}: intrinsics scaled to the images', flush=True)
+            state['told'] = True
         cubes = tracker.update(find_cubes(
-            bridge.imgmsg_to_cv2(msg, 'rgb8'), bridge.imgmsg_to_cv2(depth, '32FC1'),
-            state['k'], *state['camera']))
+            rgb, bridge.imgmsg_to_cv2(depth, '32FC1'), scaled_intrinsics(k, info_size, image_size),
+            *state['camera']))
         shown = {cube.name for cube in cubes}
         out_of_sight = [c for c in tracker.cubes.values() if c.name not in shown]
         publisher.publish(TFMessage(transforms=[as_transform(c, msg.header.stamp) for c in cubes]))
@@ -162,8 +181,9 @@ def main():
     node.create_subscription(Empty, 'reset_tracker', lambda m: tracker.reset(), 10)
     node.create_subscription(TFMessage, 'cube_moved', on_moved, 10)
     node.create_subscription(TFMessage, 'isaac_truth_tf', on_truth, 10)
-    node.create_subscription(CameraInfo, 'camera/camera_info',
-                             lambda m: state.__setitem__('k', np.array(m.k).reshape(3, 3)), 1)
+    node.create_subscription(
+        CameraInfo, 'camera/camera_info',
+        lambda m: state.__setitem__('k', (np.array(m.k).reshape(3, 3), (m.width, m.height))), 1)
     node.create_subscription(Image, 'camera/depth', lambda m: on_image('depth', m), 2)
     node.create_subscription(Image, 'camera/rgb', lambda m: on_image('rgb', m), 2)
     rclpy.spin(node)

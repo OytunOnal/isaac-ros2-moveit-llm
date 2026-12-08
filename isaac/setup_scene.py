@@ -147,7 +147,10 @@ PHYSICS_READY_FRAMES = 60
 SETTLE_FRAMES = 5
 CAMERA = '/World/overhead_camera'
 CAMERA_AT = (0.50, 0.05, 1.0)   # m in panda_link0: above the cubes' area, 1 m over the table
-CAMERA_IMAGE = (640, 480)       # about 1.6 mm a pixel on the table; a cube is some 30 pixels wide
+# About 0.8 mm a pixel on the table; a cube is some 60 pixels wide. At 640 x 480 (1.6 mm a
+# pixel) a cube 1 mm from another, the gap under a pixel, was seen 1.1 to 1.3 mm off, against
+# 0.0 to 0.1 mm alone: more than a picture's 1 mm gap.
+CAMERA_IMAGE = (1280, 960)
 CAMERA_FOCAL_MM = 18.0          # with the default 20.955 mm aperture, 60 degrees across
 
 

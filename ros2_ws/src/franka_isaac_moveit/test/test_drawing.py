@@ -1,8 +1,8 @@
 """A picture of cubes is laid only in an order the fingers fit, or refused with the reason."""
 import math
 
-from franka_isaac_moveit.drawing import (assign, DrawingError, fits, nudged, order, parse, spots,
-                                         STEP)
+from franka_isaac_moveit.drawing import (assign, beside, DrawingError, fits, nudged, order, parse,
+                                         spots, STEP)
 from franka_isaac_moveit.shapes import expected, plan
 import pytest
 
@@ -76,3 +76,15 @@ def test_a_cube_that_will_not_go_down_moves_away_from_its_neighbours():
     assert math.dist((x, y), (0.50, 0.05)) == pytest.approx(0.002)
     assert y > 0.05 and x < 0.50                        # away from both, the far cube ignored
     assert nudged((0.50, 0.05), [], 0.002) == (0.50, 0.05)
+
+
+def test_a_cube_goes_beside_its_neighbours_where_they_are_now():
+    cell = (0.50, STEP)
+    left, below, corner = (0.50, 0.0), (0.50 + STEP, STEP), (0.50 + STEP, 0.0)
+    pushed = (0.4987, -0.0012)                  # the left one 1.3 mm off its grid spot
+    assert beside(cell, [(left, pushed)]) == pytest.approx((0.4987, STEP - 0.0012))
+    # Two next to it: the middle of what they say; a corner neighbour has no say.
+    shifted = (0.50 + STEP + 0.002, STEP)
+    said = beside(cell, [(left, pushed), (below, shifted), (corner, (0.6, 0.1))])
+    assert said == pytest.approx(((0.4987 + 0.502) / 2, (STEP - 0.0012 + STEP) / 2))
+    assert beside(cell, []) == cell

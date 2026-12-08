@@ -30,6 +30,9 @@ FACE_FLATNESS = 0.002       # m: points of a face lie this close to its plane
 RIGHT_ANGLE = 0.2           # |cos| between the normals of two faces of one cube, at most
 TOUCHING = 0.004            # m: faces of one cube come this close to each other, at their edge
 WORKSPACE = ((0.2, 0.8), (-0.4, 0.4), (0.0, 0.4))   # m, x, y and z of a cube's centre
+# Faces seen more edge-on than this are not used. In the saved frames real faces are seen at up
+# to 85.8 degrees; the depth's fall at a far top edge, at 1280 x 960, made 'faces' at 89.0.
+GRAZING_DEG = 87.5
 WHOLE = 0.8                 # share of a cube's side a face must span to count as whole there
 
 
@@ -64,12 +67,25 @@ def find_cubes_3d(rgb, depth, intrinsics, camera_rotation, camera_position):
     found = []
     for colour, ranges in HUES.items():
         mask = coloured & hue_mask(hsv, ranges) & np.isfinite(normals[..., 0])
-        faces = split_faces(mask, points, normals, intrinsics, depth)
+        faces = [f for f in split_faces(mask, points, normals, intrinsics, depth)
+                 if seen_square_enough(f, camera_position)]
         for group in group_faces(faces):
             cube = cube_from_faces(colour, group)
             if cube is not None:
                 found.append(cube)
     return found
+
+
+def seen_square_enough(face, camera_position):
+    """
+    Return whether the camera sees `face` at less than GRAZING_DEG from its normal.
+
+    A face seen nearly edge-on has few, mixed pixels: at 1280 x 960, the far top edge of a cube
+    0.1 m from the camera's axis, where the depth falls to the table, showed as a 'face' 66 mm
+    long, 89 degrees to the view, and the cube grouped with it was thrown away.
+    """
+    towards = camera_position - face.centre
+    return face.normal @ towards / np.linalg.norm(towards) >= math.cos(math.radians(GRAZING_DEG))
 
 
 def to_points(depth, intrinsics, rotation, position):

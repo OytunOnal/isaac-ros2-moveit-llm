@@ -25,7 +25,7 @@ import pathlib
 import time
 
 from franka_isaac_moveit.arm import Arm, hand_at, NoPlan, TABLE_TOP
-from franka_isaac_moveit.drawing import NUDGE, NUDGE_TRIES, nudged
+from franka_isaac_moveit.drawing import beside, NUDGE, NUDGE_TRIES, nudged
 from franka_isaac_moveit.grasp import deepest_cut, fold, free_spot, GRIP_OPENING, ranked_yaws
 from franka_isaac_moveit.shapes import (drawing_cubes, expected, free_place, KINDS, plan,
                                         ShapeError, waits_for)
@@ -50,6 +50,7 @@ RELEASE = 0.0           # m above where the cube would rest when the fingers ope
 # m: a picture's cube seen further than this from its cell is put down again (build_shape);
 # placing is good to 1.5 mm and the camera to 1.6 mm.
 PLACED_OFF = 0.005
+PUSHED = 0.002          # m: a cube seen further than this from where it was put has moved
 CARRY_CLEAR = 0.02      # m between a held cube's bottom and the tallest other cube's top
 SETTLE_S = 1.0          # wall-clock wait for a released cube to come to rest
 PLACED_XY = 0.01        # m: a cube this close to its target counts as placed
@@ -727,12 +728,16 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
     waits = waits_for(args.shape, args.cubes.split(','), args.to, args.along, now_of(task),
                       args.height, grid)
     results, done, why = [], set(), ''
+    laid = {}       # where each picture's cube was put down and checked: the robot's own record
     while jobs:
         if stop():
             why = f'stopped by the user, {len(done)} of {len(done) + len(jobs)} cubes laid'
             break
         job = next_job(task, jobs, waits, done)
         jobs.remove(job)
+        if grid:        # beside its neighbours where they are now, not where the grid has them
+            job.to = [round(v, 4) for v in beside(final[job.cube],
+                                                  placed_now(task, final, done, laid))]
         results.append(task.run(job))
         record(results[-1])
         # A picture's cubes are 1 mm apart, less than the camera's and the placing's errors
@@ -742,9 +747,10 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
         # millimetre further from its neighbours each time.
         extra, misplaced = 0, ''
         while grid and (not results[-1].error or results[-1].failed_at == 'lower'):
-            off = None if results[-1].error else seen_off(task, job.cube, final[job.cube])
+            off = None if results[-1].error else seen_off(task, job.cube, job.to)
             if off is not None and off <= PLACED_OFF:
                 misplaced = ''
+                laid[job.cube] = tuple(job.to)
                 break
             misplaced = (f'{job.cube} would not go down into its cell' if off is None else
                          f'{job.cube} came to rest {off * 1000:.0f} mm from its cell')
@@ -752,7 +758,9 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
             extra += 1
             if extra > NUDGE_TRIES or stop():
                 break
-            spot = nudged(final[job.cube], [final[c] for c in done], extra * NUDGE)
+            first = beside(final[job.cube], placed_now(task, final, done, laid))
+            spot = nudged(first, [now for _, now in placed_now(task, final, done, laid)],
+                          extra * NUDGE)
             job = Task(f'{job.label}+{extra}mm', job.cube, to=[round(v, 4) for v in spot])
             print(f'{misplaced}: again, {extra} mm further from its neighbours', flush=True)
             results.append(task.run(job))
@@ -771,6 +779,26 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
     task.reserved = []
     spots = judge_shape(truth, args)
     return all(s['there'] for s in spots), results, spots, why
+
+
+def placed_now(task, final, done, laid):
+    """
+    Return (grid spot, where it is now) of every cube of the shape put down.
+
+    Where it is now: where the robot put it (`laid`; placing is good to 0.2 mm), unless the camera
+    sees it more than PUSHED from there, moved since. The camera alone was 1.1 to 1.3 mm off for a
+    cube 1 mm from another, and the next cube, set by it, came down on that one.
+    """
+    poses = task.cubes()
+    now = []
+    for c in done:
+        seen = (poses[c].x, poses[c].y) if c in poses else None
+        own = laid.get(c)
+        if own is None or (seen is not None and math.dist(seen, own) > PUSHED):
+            own = seen
+        if own is not None:
+            now.append((final[c], own))
+    return now
 
 
 def seen_off(task, name, spot):
@@ -896,8 +924,7 @@ def main():
     parser.add_argument('--source', default='camera', choices=['camera', 'truth'],
                         help="where the cubes are taken from: the camera's /cube_poses or Isaac")
     args, _ = parser.parse_known_args()
-    if args.grid:
-        args.grid = args.grid.split(',')
+    args.grid = args.grid.split(',') if args.grid and args.grid != NONE else None
     rclpy.init()
     io = Node('pick_place_io')
     truth = Truth(io)
@@ -923,9 +950,11 @@ def main():
     path = out / f'pick_place-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
 
     def record(result):
+        # A task's Result, or a note of build_shape's (a cube checked with the camera).
+        entry = asdict(result) if hasattr(result, '__dataclass_fields__') else result
         with path.with_suffix('.jsonl').open('a') as f:    # saved as it goes, see the end
-            f.write(json.dumps(asdict(result)) + '\n')
-        print(json.dumps(asdict(result)), flush=True)
+            f.write(json.dumps(entry) + '\n')
+        print(json.dumps(entry), flush=True)
 
     if args.shape != NONE:
         built, results, spots, why = build_shape(task, truth, args, record)

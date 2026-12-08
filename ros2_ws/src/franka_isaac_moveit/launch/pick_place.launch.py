@@ -18,7 +18,7 @@ from launch_ros.actions import Node
 # 'none' for unset: launch drops empty strings from the command line, shifting the arguments.
 ARGUMENTS = {'tasks': 'none', 'cube': 'red_1', 'x': '0.35', 'y': '-0.05', 'onto': 'none',
              'until': 'none', 'out': 'results', 'source': 'camera', 'shape': 'none',
-             'cubes': 'none', 'along': 'y', 'where': 'given', 'height': '0'}
+             'cubes': 'none', 'along': 'y', 'where': 'given', 'height': '0', 'grid': 'none'}
 
 
 def generate_launch_description():
@@ -32,6 +32,7 @@ def generate_launch_description():
                    '--until', value('until'), '--out', value('out'),
                    '--source', value('source'), '--shape', value('shape'),
                    '--cubes', value('cubes'), '--along', value('along'),
-                   '--where', value('where'), '--height', value('height')])
+                   '--where', value('where'), '--height', value('height'),
+                   '--grid', value('grid')])
     declared = [DeclareLaunchArgument(name, default_value=v) for name, v in ARGUMENTS.items()]
     return LaunchDescription(declared + [task])
