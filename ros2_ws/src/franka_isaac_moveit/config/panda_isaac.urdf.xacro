@@ -1,16 +1,47 @@
 <?xml version="1.0"?>
 <!--
-  The Panda for Isaac Sim. Based on moveit_resources_panda_moveit_config's panda.urdf.xacro (Apache 2.0).
-  The arm's ros2_control block is the stock one; the hand's differs (ISAAC below).
+  The Panda for Isaac Sim. Based on moveit_resources_panda_moveit_config's panda.urdf.xacro and
+  panda.ros2_control.xacro (Apache 2.0); the ros2_control blocks differ (ISAAC below).
 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="panda">
     <xacro:include filename="$(find moveit_resources_panda_description)/urdf/panda.urdf.xacro" />
-    <xacro:include filename="$(find moveit_resources_panda_moveit_config)/config/panda.ros2_control.xacro" />
+    <xacro:property name="initial_positions" value="${xacro.load_yaml('$(find moveit_resources_panda_moveit_config)/config/initial_positions.yaml')['initial_positions']}"/>
 
-    <xacro:panda_ros2_control
-        name="PandaFakeSystem"
-        initial_positions_file="$(find moveit_resources_panda_moveit_config)/config/initial_positions.yaml"
-        ros2_control_hardware_type="isaac"/>
+    <!--
+      ISAAC: each arm joint takes a velocity command besides the position. With positions alone,
+      Isaac's joint drives (stiffness 400, damping 80) aimed at zero velocity, so the damping held
+      every move back, by about 0.2 s of it: a straight line down strayed 1.3 to 1.8 mm toward the
+      robot's front and came back only at its end, and a cube lowered 1 mm beside another came
+      close enough to it to be turned over. With the trajectory's velocity sent too, the drives
+      follow it. Isaac's ArticulationController already takes velocityCommand from the joint
+      commands (the action graph of the Franka MoveIt example).
+    -->
+    <xacro:macro name="isaac_arm_joint" params="joint">
+        <joint name="${joint}">
+            <command_interface name="position"/>
+            <command_interface name="velocity"/>
+            <state_interface name="position">
+                <param name="initial_value">${initial_positions[joint]}</param>
+            </state_interface>
+            <state_interface name="velocity">
+                <param name="initial_value">0.0</param>
+            </state_interface>
+        </joint>
+    </xacro:macro>
+    <ros2_control name="PandaFakeSystem" type="system">
+        <hardware>
+            <plugin>topic_based_ros2_control/TopicBasedSystem</plugin>
+            <param name="joint_commands_topic">/isaac_joint_commands</param>
+            <param name="joint_states_topic">/isaac_joint_states</param>
+        </hardware>
+        <xacro:isaac_arm_joint joint="panda_joint1"/>
+        <xacro:isaac_arm_joint joint="panda_joint2"/>
+        <xacro:isaac_arm_joint joint="panda_joint3"/>
+        <xacro:isaac_arm_joint joint="panda_joint4"/>
+        <xacro:isaac_arm_joint joint="panda_joint5"/>
+        <xacro:isaac_arm_joint joint="panda_joint6"/>
+        <xacro:isaac_arm_joint joint="panda_joint7"/>
+    </ros2_control>
 
     <!--
       ISAAC: only panda_finger_joint1. The stock block also lists panda_finger_joint2, with state

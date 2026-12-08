@@ -162,12 +162,12 @@ class PickPlace:
     def snapshot(self, name):
         """Where the cube and the hand truly are (Isaac), in mm, for every step record."""
         hand = self.truth.pose(HAND_FRAME)
-        facts = {'hand_mm': [round(v * 1000) for v in (hand.x, hand.y, hand.z)]}
+        facts = {'hand_mm': [round(v * 1000, 1) for v in (hand.x, hand.y, hand.z)]}
         if name:
             cube = self.truth.pose(name)
             # How it lies, too: a cube turned in the fingers (tilted, or not square to the hand)
             # showed only as a shift of its centre, after it was let go.
-            facts = {'cube_mm': [round(v * 1000) for v in (cube.x, cube.y, cube.z)],
+            facts = {'cube_mm': [round(v * 1000, 1) for v in (cube.x, cube.y, cube.z)],
                      'cube_tilt_deg': round(tilt_deg(cube.turn), 1),
                      'cube_to_hand_deg': round(math.degrees(fold(
                          lying_yaw(cube.turn, cube.yaw) - lying_yaw(hand.turn, hand.yaw))), 1),

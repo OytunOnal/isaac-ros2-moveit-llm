@@ -21,8 +21,11 @@ controller_manager:
 
 panda_arm_controller:
   ros__parameters:
+    # ISAAC: velocity too, the trajectory's own, fed forward to Isaac's joint drives (see
+    # panda_isaac.urdf.xacro): with positions alone the drives' damping held every move back.
     command_interfaces:
       - position
+      - velocity
     state_interfaces:
       - position
       - velocity
@@ -43,6 +46,11 @@ panda_arm_controller:
     allow_nonzero_velocity_at_trajectory_end: false
     constraints:
       goal_time: 1.0   # s of sim time; the arm settles well inside it when nothing is wrong
+      # ISAAC: 'stopped' is any joint slower than this. With the fingers squeezing a cube, Isaac
+      # reports velocities of up to 0.0116 rad/s on the wrist while no joint moves at all (0.00000
+      # rad in 10 s), and moves holding a cube were aborted at their goal over the default 0.01.
+      # The goal itself stays 2 mrad: a joint really moving at 0.05 rad/s leaves it in 0.04 s.
+      stopped_velocity_tolerance: 0.05
       panda_joint1: {goal: 0.002}
       panda_joint2: {goal: 0.002}
       panda_joint3: {goal: 0.002}
