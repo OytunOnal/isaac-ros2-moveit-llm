@@ -119,39 +119,50 @@ def hue_mask(hsv, ranges):
 
 
 def split_faces(mask, points, normals, intrinsics, depth):
-    """Faces in `mask`: connected pixels facing the same way, on one plane."""
+    """
+    Return the faces in `mask`: connected pixels facing the same way, on one plane.
+
+    Worked on the mask's own pixels: over the whole image each round, at 1280 x 960 a look at
+    20 cubes spent 4 of its 6 s here.
+    """
     faces = []
-    remaining = mask.copy()
+    vs, us = np.nonzero(mask)                   # in the order mask indexing gives them
+    pixel_normals = normals[vs, us]
+    alive = np.ones(len(vs), bool)
     cos_same = math.cos(math.radians(SAME_FACE_DEG))
     rng = np.random.default_rng(0)
-    while remaining.sum() >= MIN_FACE_PIXELS:
-        candidates = normals[remaining]
+    while alive.sum() >= MIN_FACE_PIXELS:
+        left = np.flatnonzero(alive)
+        candidates = pixel_normals[left]
         tries = candidates[rng.choice(len(candidates), min(40, len(candidates)), replace=False)]
         agree = (candidates @ tries.T) > cos_same
         best = tries[np.argmax(agree.sum(axis=0))]
-        facing = remaining & (np.nan_to_num(normals @ best) > cos_same)
-        remaining &= ~facing
-        count, labels = cv2.connectedComponents(facing.astype(np.uint8), connectivity=4)
+        facing = left[np.nan_to_num(candidates @ best) > cos_same]
+        alive[facing] = False
+        image = np.zeros(mask.shape, np.uint8)
+        image[vs[facing], us[facing]] = 1
+        count, labels = cv2.connectedComponents(image, connectivity=4)
+        label_of = labels[vs[facing], us[facing]]
         for label in range(1, count):
-            part = labels == label
-            if part.sum() < MIN_FACE_PIXELS:
+            part = facing[label_of == label]
+            if len(part) < MIN_FACE_PIXELS:
                 continue
-            faces += planar_faces(part, points, normals, intrinsics, depth)
+            faces += planar_faces((vs[part], us[part]), points, normals, intrinsics, depth)
     return faces
 
 
-def planar_faces(part, points, normals, intrinsics, depth):
+def planar_faces(pixels, points, normals, intrinsics, depth):
     """One face, or several if it holds k cubes' faces side by side (one colour, one plane)."""
-    vs, us = np.nonzero(part)
-    pts = points[part]
+    vs, us = pixels                             # rows and columns, as np.nonzero gives them
+    pts = points[vs, us]
     centre = pts.mean(axis=0)
     _, _, vt = np.linalg.svd(pts - centre, full_matrices=False)
     # Facing the camera, as a visible face does. Set to face up, a side face's normal pointed
     # into its cube about half the time, and the cube came out a whole cube off.
-    normal = vt[2] if vt[2] @ normals[part].mean(axis=0) >= 0 else -vt[2]
+    normal = vt[2] if vt[2] @ normals[vs, us].mean(axis=0) >= 0 else -vt[2]
     if np.abs((pts - centre) @ normal).max() > FACE_FLATNESS * 3:
         return []
-    area = len(pts) * (np.median(depth[part]) / intrinsics[0, 0]) ** 2 / max(
+    area = len(pts) * (np.median(depth[vs, us]) / intrinsics[0, 0]) ** 2 / max(
         0.2, abs(normal @ np.array([0, 0, 1.0])))
     count = max(1, round(area / CUBE_SIZE ** 2))
     # A side seen almost edge-on shows few pixels for its area. Two cubes of one colour in a
@@ -204,19 +215,31 @@ def edge_gap(a, b, reach=2):
 
     Two faces of one cube meet along an edge: next to each other in the image and in space. A
     sample of points far from the edge said they did not touch, and a top face and the strip of
-    side below it were taken for two cubes.
+    side below it were taken for two cubes. Only the pixels of each within `reach` of the other
+    count: done pixel by pixel in Python, at 1280 x 960 a look at 20 cubes took 12 to 17 s.
     """
-    near_b = {(int(u), int(v)) for u, v in b.pixels}
-    rows = [i for i, (u, v) in enumerate(a.pixels)
-            if any((int(u) + du, int(v) + dv) in near_b
-                   for du in range(-reach, reach + 1) for dv in range(-reach, reach + 1))]
-    if not rows:
+    low = np.maximum(a.pixels.min(axis=0), b.pixels.min(axis=0)) - reach
+    high = np.minimum(a.pixels.max(axis=0), b.pixels.max(axis=0)) + reach
+    if np.any(low > high):
+        return math.inf                         # their boxes in the image are apart
+    corner = np.minimum(a.pixels.min(axis=0), b.pixels.min(axis=0)).astype(int) - reach
+    size = (np.maximum(a.pixels.max(axis=0), b.pixels.max(axis=0)).astype(int) - corner
+            + reach + 1)
+    kernel = np.ones((2 * reach + 1, 2 * reach + 1), np.uint8)
+
+    def near(face, other):
+        """Return the points of `face` within `reach` pixels of a pixel of `other`."""
+        mask = np.zeros((size[1], size[0]), np.uint8)
+        at = other.pixels.astype(int) - corner
+        mask[at[:, 1], at[:, 0]] = 1
+        grown = cv2.dilate(mask, kernel)
+        mine = face.pixels.astype(int) - corner
+        return face.points[grown[mine[:, 1], mine[:, 0]] > 0]
+
+    edge, b_edge = near(a, b), near(b, a)
+    if not len(edge) or not len(b_edge):
         return math.inf
-    edge = a.points[rows]
-    b_points = b.points[np.linalg.norm(b.points - edge.mean(axis=0), axis=1) < CUBE_SIZE]
-    if not len(b_points):
-        return math.inf
-    return float(np.sqrt(((edge[:, None, :] - b_points[None, :, :]) ** 2).sum(-1)).min())
+    return float(np.sqrt(((edge[:, None, :] - b_edge[None, :, :]) ** 2).sum(-1)).min())
 
 
 def cube_from_faces(colour, faces):

@@ -21,6 +21,7 @@ import json
 import os
 import pathlib
 import time
+import traceback
 
 from franka_isaac_moveit import agent
 from franka_isaac_moveit.agent_robot import RobotTable
@@ -118,7 +119,8 @@ def main():
                 starting=lambda name, arguments: say(status_pub, doing(name, arguments)),
                 log=lambda line: None)
         except Exception as error:      # an API or robot error: say it, keep the conversation
-            answer, calls = f'something went wrong: {error}', []
+            traceback.print_exc()       # where it came from, for the log: the message alone
+            answer, calls = f'something went wrong: {error}', []    # ('NoneType'...) was not
             agent.close_open_calls(history, f'an error: {error}')
         try:
             task.arm.move_ready()       # out of the camera's view, the next command from ready
