@@ -50,6 +50,7 @@ RELEASE = 0.0           # m above where the cube would rest when the fingers ope
 # m: a picture's cube seen further than this from its cell is put down again (build_shape);
 # placing is good to 1.5 mm and the camera to 1.6 mm.
 PLACED_OFF = 0.005
+CARRY_CLEAR = 0.02      # m between a held cube's bottom and the tallest other cube's top
 SETTLE_S = 1.0          # wall-clock wait for a released cube to come to rest
 PLACED_XY = 0.01        # m: a cube this close to its target counts as placed
 PLACED_Z = CUBE_SIZE / 4  # m: further off in height, it is tilted or not resting where it should
@@ -466,9 +467,9 @@ class Moves:
         self.arm.add_cube(self.name, self.cube, CUBE_SIZE)
         raise NoPlan('; '.join(why))
 
-    def first_that_plans(self, yaws, x, y, down_to):
+    def first_that_plans(self, yaws, x, y, down_to, above=None):
         """
-        Go above (x, y) with the first of `yaws` the arm finds a posture and path for.
+        Go above (x, y), to `above` or APPROACH over `down_to`, with the first of `yaws` it can.
 
         At (0.49, -0.23) a hand turned 90 degrees found no posture at all, square it did: a yaw
         that cannot be planned is passed over, as nothing has moved yet. Return it and the facts.
@@ -476,7 +477,8 @@ class Moves:
         why = []
         for yaw in yaws:
             try:
-                facts = self.arm.move_hand(x, y, down_to + APPROACH, yaw, then_down_to=down_to)
+                facts = self.arm.move_hand(x, y, above or down_to + APPROACH, yaw,
+                                           then_down_to=down_to)
             except NoPlan as error:
                 why.append(f'{round(math.degrees(yaw))} degrees: {error}')
                 continue
@@ -502,8 +504,22 @@ class Moves:
         if self.tilted:                         # back out the way it came in
             frame, _, start, a = self.tilted
             return self.arm.move_pose(hand_at(start, frame), linear=True, line=a)
-        return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z + APPROACH, self.pick_yaw,
-                                  linear=True)
+        return self.arm.move_hand(self.cube.x, self.cube.y, self.carry_height(self.grip_z),
+                                  self.pick_yaw, linear=True)
+
+    def carry_height(self, base_z):
+        """
+        Return the hand's height to carry the cube at: APPROACH above `base_z`, or higher.
+
+        High enough that the held cube's bottom clears the top of every other cube by CARRY_CLEAR.
+        At APPROACH alone, a cube picked from between two stacks two cubes high hung 2 mm below
+        their tops, and the carry, the planner's checks missing so small a touch, knocked the
+        top cube off one of them.
+        """
+        tops = [p.z + CUBE_SIZE / 2 for n, p in self.task.cubes().items() if n != self.name]
+        hand_over_centre = self.grip_z - self.cube.z
+        clear = max(tops, default=TABLE_TOP) + CARRY_CLEAR + CUBE_SIZE / 2 + hand_over_centre
+        return max(base_z + APPROACH, clear)
 
     def holding(self):
         held, finger_mm = self.task.holding()
@@ -519,7 +535,8 @@ class Moves:
                   if n != self.name and n not in self.bases}
         ranked = ranked_yaws(self.x, self.y, -self.held_yaw, self.place_z - FINGERTIP, others)
         self.place_yaw, facts = self.first_that_plans([y for y, _ in ranked], self.x, self.y,
-                                                      self.place_z)
+                                                      self.place_z,
+                                                      above=self.carry_height(self.place_z))
         touching = dict(ranked)[self.place_yaw]
         return {'place_yaw_deg': round(math.degrees(self.place_yaw)),
                 **({'touching': touching} if touching else {}), **facts}
