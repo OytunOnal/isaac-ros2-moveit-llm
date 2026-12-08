@@ -47,6 +47,9 @@ FINGERTIP = 0.128       # m from panda_hand to the end of the fingers (measured 
 TIP_CLEARANCE = 0.015   # m between the fingertips and the cube's bottom when gripping
 APPROACH = 0.10         # m above the grip height: where straight-down moves start and end
 RELEASE = 0.0           # m above where the cube would rest when the fingers open: set it down
+# m: a picture's cube seen further than this from its cell is put down again (build_shape);
+# placing is good to 1.5 mm and the camera to 1.6 mm.
+PLACED_OFF = 0.005
 SETTLE_S = 1.0          # wall-clock wait for a released cube to come to rest
 PLACED_XY = 0.01        # m: a cube this close to its target counts as placed
 PLACED_Z = CUBE_SIZE / 4  # m: further off in height, it is tilted or not resting where it should
@@ -688,18 +691,32 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
         jobs.remove(job)
         results.append(task.run(job))
         record(results[-1])
-        # A picture's cube that would not go down into its cell: a little further from the
-        # cubes around it, a millimetre more each time.
-        for extra in range(1, NUDGE_TRIES + 1 if grid else 1):
-            if results[-1].failed_at != 'lower' or stop():
+        # A picture's cubes are 1 mm apart, less than the camera's and the placing's errors
+        # together: a cube lowered beside another caught its edge, turned between the fingers
+        # and fell 33 mm off when let go, and the tree, its moves all done, counted it placed.
+        # So the camera checks each one; one that is off, or would not go down, goes again a
+        # millimetre further from its neighbours each time.
+        extra, misplaced = 0, ''
+        while grid and (not results[-1].error or results[-1].failed_at == 'lower'):
+            off = None if results[-1].error else seen_off(task, job.cube, final[job.cube])
+            if off is not None and off <= PLACED_OFF:
+                misplaced = ''
+                break
+            misplaced = (f'{job.cube} would not go down into its cell' if off is None else
+                         f'{job.cube} came to rest {off * 1000:.0f} mm from its cell')
+            record({'cube': job.cube, 'checked': misplaced})
+            extra += 1
+            if extra > NUDGE_TRIES or stop():
                 break
             spot = nudged(final[job.cube], [final[c] for c in done], extra * NUDGE)
             job = Task(f'{job.label}+{extra}mm', job.cube, to=[round(v, 4) for v in spot])
-            print(f'{job.cube} would not go down into its cell: {extra} mm further from its '
-                  'neighbours', flush=True)
+            print(f'{misplaced}: again, {extra} mm further from its neighbours', flush=True)
             results.append(task.run(job))
             record(results[-1])
         done.add(job.cube)
+        if misplaced and not results[-1].error:
+            why = f'{misplaced}, {NUDGE_TRIES} mm further from its neighbours too'
+            break
         if results[-1].error:       # the robot's own verdict: its tree failed
             why = f'{job.cube} {job.goal()} failed at {results[-1].failed_at}: {results[-1].error}'
             print(f'stopped: {job.label} failed, and the rest of the shape would stand on it',
@@ -710,6 +727,27 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
     task.reserved = []
     spots = judge_shape(truth, args)
     return all(s['there'] for s in spots), results, spots, why
+
+
+def seen_off(task, name, spot):
+    """
+    Return how far (m) the camera sees cube `name` from `spot` (x, y); infinity if not seen.
+
+    The arm goes out of the camera's view first. The robot tells the camera where it put each
+    cube (cube_moved); a cube that fell a few cm from there and is seen alone nearby keeps its
+    name (cube_tracker), so it is found here.
+    """
+    if not task.camera:
+        pose = task.seen.pose(name)
+        return math.dist((pose.x, pose.y), spot[:2])
+    task.arm.move_ready()
+    cleared = time.monotonic()
+    task.look_request.publish(Empty())
+    if task.seen.wait_since([name], cleared):
+        return math.inf
+    task.seen.refresh()
+    pose = task.seen.pose(name)
+    return math.dist((pose.x, pose.y), spot[:2])
 
 
 def now_of(task):
