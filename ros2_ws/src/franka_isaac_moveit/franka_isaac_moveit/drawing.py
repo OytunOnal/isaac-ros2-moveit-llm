@@ -14,7 +14,11 @@ the cubes around them. order() finds such an order or says which cells make it i
 Diagonal neighbours do not matter: they stand clear of the fingers.
 """
 CUBE_SIZE = 0.05
-STEP = CUBE_SIZE + 0.001            # m between cell centres, as shapes.STEP
+# m between cell centres. At shapes.STEP (1 mm apart), a cube lowered into a cell beside others
+# came down on a neighbour placed or turned a little off, 36 mm up, and the arm was left stuck
+# against it. 4 mm leaves room for that and keeps the open fingers at a 7-column picture's edge
+# 3.5 mm clear of the cubes along the table's sides.
+STEP = CUBE_SIZE + 0.004
 COLOURS = {'R': 'red', 'G': 'green', 'B': 'blue', 'Y': 'yellow'}
 EMPTY = '.'
 MAX_ROWS, MAX_COLS = 6, 7           # what fits between the cubes kept along the table's sides

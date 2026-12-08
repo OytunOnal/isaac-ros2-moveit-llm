@@ -90,6 +90,7 @@ LINE_JUMP_RAD = 0.1
 # 0.7 a task got no faster: the per-move overhead dominates.
 LINE_SPEED = 1.0
 READY_TRIES = 5
+UNSTICK_RISE = 0.08    # m straight up before planning to ready again, when no plan could start
 
 
 class NoPlan(RuntimeError):
@@ -217,16 +218,28 @@ class Arm:
         # Planned right after the process starts, the start state was now and then still every
         # joint at zero (MoveItPy does not wait for joint states, see moveit_py.yaml), in
         # collision with itself ('panda_hand - panda_link5'): try again once they have come.
-        for _ in range(READY_TRIES):
+        plan = self.plan_ready()
+        if not plan:
+            # Left with a finger against a cube (a move stopped as it went down beside others),
+            # every plan starts in collision and is refused ('blue_3 - panda_leftfinger'): the
+            # arm stayed stuck there. A straight line up is not checked for that: rise, then plan.
+            self.rise(UNSTICK_RISE)
+            plan = self.plan_ready(tries=1)
+        if not plan:
+            raise RuntimeError('no path to ready')
+        return self.execute(plan.trajectory, READY)
+
+    def plan_ready(self, tries=READY_TRIES):
+        """Plan from where the arm is to ready, trying again a second apart; None if no plan."""
+        for attempt in range(tries):
             self.arm.set_start_state_to_current_state()
             self.arm.set_goal_state(configuration_name='ready')
             plan = self.arm.plan()
             if plan:
-                break
-            time.sleep(1.0)
-        if not plan:
-            raise RuntimeError('no path to ready')
-        return self.execute(plan.trajectory, READY)
+                return plan
+            if attempt < tries - 1:
+                time.sleep(1.0)
+        return None
 
     def posture_for(self, goal, near_current=False):
         """Return the posture nearest to READY (or to the current one) that reaches `goal`."""
