@@ -58,6 +58,9 @@ the cube that fits from what see lists. Place words are from the user's view unl
 is large x, near the robot small x; the robot's own left is positive y.
 Cubes are named by colour: red_1, blue_2... A cube called unknown_N lies under another cube
 and its colour is not known until the cube on it is moved.
+see lists only what the camera can make out: cubes may be hidden under or behind others.
+Asked how many cubes there are, count only the cubes see names by colour, not the unknown_N
+ones, and say that there may be more the camera cannot see; never give a total as certain.
 
 Call see first and use only the names it lists. For several cubes in a pattern (a row, a tower,
 a pyramid, rows or towers by colour) call build once with the cubes in the order asked, leaving

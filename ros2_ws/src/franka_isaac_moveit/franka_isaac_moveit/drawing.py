@@ -13,12 +13,14 @@ none is possible; lines, corners and crossings are, with corners and crossings p
 the cubes around them. order() finds such an order or says which cells make it impossible.
 Diagonal neighbours do not matter: they stand clear of the fingers.
 """
+import math
+
 CUBE_SIZE = 0.05
-# m between cell centres. At shapes.STEP (1 mm apart), a cube lowered into a cell beside others
-# came down on a neighbour placed or turned a little off, 36 mm up, and the arm was left stuck
-# against it. 4 mm leaves room for that and keeps the open fingers at a 7-column picture's edge
-# 3.5 mm clear of the cubes along the table's sides.
-STEP = CUBE_SIZE + 0.004
+STEP = CUBE_SIZE + 0.001            # m between cell centres, as shapes.STEP
+# A cube that will not go down into its cell (once it came down on a neighbour placed a little
+# off, 36 mm up) is tried again NUDGE m further from its neighbours each time, up to NUDGE_TRIES.
+NUDGE = 0.001
+NUDGE_TRIES = 5
 COLOURS = {'R': 'red', 'G': 'green', 'B': 'blue', 'Y': 'yellow'}
 EMPTY = '.'
 MAX_ROWS, MAX_COLS = 6, 7           # what fits between the cubes kept along the table's sides
@@ -103,6 +105,24 @@ def order(cells):
     if result is None:
         raise DrawingError('no order lets every cube go down with room for the fingers')
     return result
+
+
+def nudged(spot, neighbours, by):
+    """
+    Return `spot` moved `by` metres away from the cubes in `neighbours` next to it.
+
+    Next to it: within one and a half cells (sides and corners). Away from the middle of them;
+    with none next to it, or them all around it, the spot is kept.
+    """
+    near = [n for n in neighbours if 0 < math.dist(n[:2], spot[:2]) < 1.5 * STEP]
+    if not near:
+        return tuple(spot[:2])
+    away = (spot[0] - sum(n[0] for n in near) / len(near),
+            spot[1] - sum(n[1] for n in near) / len(near))
+    length = math.hypot(*away)
+    if length < 1e-6:
+        return tuple(spot[:2])
+    return (spot[0] + by * away[0] / length, spot[1] + by * away[1] / length)
 
 
 def spots(cells, at):

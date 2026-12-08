@@ -1,5 +1,8 @@
 """A picture of cubes is laid only in an order the fingers fit, or refused with the reason."""
-from franka_isaac_moveit.drawing import (assign, DrawingError, fits, order, parse, spots, STEP)
+import math
+
+from franka_isaac_moveit.drawing import (assign, DrawingError, fits, nudged, order, parse, spots,
+                                         STEP)
 from franka_isaac_moveit.shapes import expected, plan
 import pytest
 
@@ -65,3 +68,11 @@ def test_a_drawing_plans_as_a_shape_each_cube_to_its_cell():
     assert sorted(t['cube'] for t in tasks) == ['blue_1', 'green_1', 'red_1']
     final = expected('drawing', cubes, (0.5, 0.0), grid=grid)
     assert final['green_1'][1] > final['red_1'][1]       # green is right of red, from the user
+
+
+def test_a_cube_that_will_not_go_down_moves_away_from_its_neighbours():
+    left, below = (0.50, 0.0), (0.50 + STEP, 0.05)
+    x, y = nudged((0.50, 0.05), [left, below, (0.90, 0.90)], 0.002)
+    assert math.dist((x, y), (0.50, 0.05)) == pytest.approx(0.002)
+    assert y > 0.05 and x < 0.50                        # away from both, the far cube ignored
+    assert nudged((0.50, 0.05), [], 0.002) == (0.50, 0.05)

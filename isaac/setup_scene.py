@@ -69,10 +69,6 @@ def _row(colour, x, y, count, step=CUBE_SIZE + GAP):
 # panda_link0, level 0 on the table and n on n cubes, angles in degrees. A level that is not a whole
 # number drops the cube from that height: it lands where physics puts it. All lie 0.3-0.7 m in
 # front of the base, in reach and in the camera's view.
-# The palette's cubes in order along the user's left side, then the right.
-PALETTE = [('green', 1), ('red', 1), ('blue', 1), ('yellow', 1), ('green', 2), ('red', 2),
-           ('blue', 2), ('yellow', 2), ('green', 3), ('red', 3), ('blue', 3), ('green', 4),
-           ('yellow', 3), ('green', 5)]
 LAYOUTS = {
     # The three cubes of eval/pick_place.yaml.
     'classic': {'red_1': ('red', 0.45, -0.15, 0), 'blue_1': ('blue', 0.55, 0.05, 0),
@@ -117,14 +113,14 @@ LAYOUTS = {
                'green_2': ('green', 0.45, 0.20, 0)},
     'covered': {'blue_1': ('blue', 0.45, -0.10, 0), 'red_1': ('red', 0.45, -0.10, 1),
                 'blue_2': ('blue', 0.60, 0.12, 0), 'green_1': ('green', 0.38, 0.10, 0)},
-    # Fourteen cubes along the two sides at y +-0.25, seven a side, five green for trees and
-    # three of each other colour, the middle left free for a picture (drawing.py: 6 rows by 7
-    # columns; the open fingers at a picture's edge clear these cubes). A row across the user's
-    # end, at x 0.75, was out of the arm's reach; six cubes stacked on these were gripped wrongly
-    # and a picture was put back onto them, so there are none.
-    'palette': {f'{colour}_{n}': (colour, 0.34 + i * 0.0567, side * 0.25, 0)
-                for (colour, n), (side, i) in zip(PALETTE, [(s, i) for s in (-1, 1)
-                                                            for i in range(7)])},
+    # Twenty cubes, five of each colour, along the two sides at y +-0.25: seven on the table each
+    # side, three of them with a cube on top, the middle left free for a picture (drawing.py: 6
+    # rows by 7 columns, out to y +-0.18; the open fingers at a picture's edge clear these
+    # cubes). A row across the user's end, at x 0.75, was out of the arm's reach.
+    'palette': {f'{colour}_{n}': (colour, x, y, level) for (colour, n), (x, y, level) in zip(
+        [(colour, n) for n in range(1, 6) for colour in ('red', 'blue', 'green', 'yellow')],
+        [(0.34 + i * 0.0567, side * 0.25, 0) for side in (-1, 1) for i in range(7)]
+        + [(0.34 + i * 0.0567, side * 0.25, 1) for side in (-1, 1) for i in (1, 3, 5)])},
     # Eight cubes of mixed colours along the two sides, the middle of the table left free for
     # shapes (pick_place shape:=...).
     'edges': {name: (name.split('_')[0], x, y, 0) for name, (x, y) in zip(

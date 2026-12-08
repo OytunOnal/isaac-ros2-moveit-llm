@@ -25,6 +25,7 @@ import pathlib
 import time
 
 from franka_isaac_moveit.arm import Arm, hand_at, NoPlan, TABLE_TOP
+from franka_isaac_moveit.drawing import NUDGE, NUDGE_TRIES, nudged
 from franka_isaac_moveit.grasp import deepest_cut, fold, free_spot, GRIP_OPENING, ranked_yaws
 from franka_isaac_moveit.shapes import (drawing_cubes, expected, free_place, KINDS, plan,
                                         ShapeError, waits_for)
@@ -687,6 +688,17 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
         jobs.remove(job)
         results.append(task.run(job))
         record(results[-1])
+        # A picture's cube that would not go down into its cell: a little further from the
+        # cubes around it, a millimetre more each time.
+        for extra in range(1, NUDGE_TRIES + 1 if grid else 1):
+            if results[-1].failed_at != 'lower' or stop():
+                break
+            spot = nudged(final[job.cube], [final[c] for c in done], extra * NUDGE)
+            job = Task(f'{job.label}+{extra}mm', job.cube, to=[round(v, 4) for v in spot])
+            print(f'{job.cube} would not go down into its cell: {extra} mm further from its '
+                  'neighbours', flush=True)
+            results.append(task.run(job))
+            record(results[-1])
         done.add(job.cube)
         if results[-1].error:       # the robot's own verdict: its tree failed
             why = f'{job.cube} {job.goal()} failed at {results[-1].failed_at}: {results[-1].error}'
