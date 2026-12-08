@@ -31,7 +31,7 @@ from franka_isaac_moveit.shapes import (drawing_cubes, expected, free_place, KIN
                                         ShapeError, waits_for)
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
-from franka_isaac_moveit.tilted import FLAT_DEG, grips, tilt_deg, up_axis
+from franka_isaac_moveit.tilted import FLAT_DEG, grips, lying_yaw, tilt_deg, up_axis
 from franka_isaac_moveit.truth import Pose, Truth
 from geometry_msgs.msg import TransformStamped
 from moveit.planning import MoveItPy
@@ -164,7 +164,13 @@ class PickPlace:
         facts = {'hand_mm': [round(v * 1000) for v in (hand.x, hand.y, hand.z)]}
         if name:
             cube = self.truth.pose(name)
-            facts = {'cube_mm': [round(v * 1000) for v in (cube.x, cube.y, cube.z)], **facts}
+            # How it lies, too: a cube turned in the fingers (tilted, or not square to the hand)
+            # showed only as a shift of its centre, after it was let go.
+            facts = {'cube_mm': [round(v * 1000) for v in (cube.x, cube.y, cube.z)],
+                     'cube_tilt_deg': round(tilt_deg(cube.turn), 1),
+                     'cube_to_hand_deg': round(math.degrees(fold(
+                         lying_yaw(cube.turn, cube.yaw) - lying_yaw(hand.turn, hand.yaw))), 1),
+                     **facts}
         return facts
 
     def cube_poses(self, leave_out=()):
@@ -308,6 +314,7 @@ class Moves:
             facts['seen_off_mm'] = {n: round(self.seen.pose(n).distance_xy(
                 self.truth.pose(self.task.truth_name(n)).x,
                 self.truth.pose(self.task.truth_name(n)).y) * 1000, 1) for n in needed}
+            facts['seen_vs_truth'] = self.seen_vs_truth()
         self.bases_before = [self.truth.pose(t) for t in self.truth_bases]
         facts['scene_cubes'] = self.task.sync_scene()
         if self.bases:                          # centred on them, on the highest
@@ -320,6 +327,26 @@ class Moves:
         # The hand's height when letting go.
         self.place_z = self.bottom_z + RELEASE + TIP_CLEARANCE + FINGERTIP
         return facts
+
+    def seen_vs_truth(self):
+        """
+        Return every cube the robot knows: where it believes it is and where Isaac has it.
+
+        Each as [x, y, z in mm, yaw in degrees within 45], seen then true, with Isaac's name. A
+        grip is squared to the yaw the camera saw: one seen a few degrees off is gripped across.
+        """
+        def row(pose):
+            return [*(round(v * 1000, 1) for v in (pose.x, pose.y, pose.z)),
+                    round(math.degrees(lying_yaw(pose.turn, pose.yaw)), 1)]
+        rows = {}
+        for name, pose in self.task.cubes().items():
+            try:
+                true_name = self.task.truth_name(name)
+                rows[name] = {'seen': row(pose), 'true': row(self.truth.pose(true_name)),
+                              'is': true_name}
+            except (KeyError, ValueError):
+                rows[name] = {'seen': row(pose)}
+        return rows
 
     def on_it(self):
         """Return the cubes the robot believes lie on the one to pick, the top one last."""

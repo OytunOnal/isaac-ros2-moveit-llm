@@ -43,6 +43,25 @@ def tilt_deg(turn):
     return math.degrees(math.acos(min(1.0, float(np.max(np.abs(rotation(turn)[2, :]))))))
 
 
+def lying_yaw(turn, yaw=0.0):
+    """
+    Return a cube's turn about z in radians, within 45 degrees, whichever face it lies on.
+
+    The yaw of the quaternion itself means nothing for a cube that has rolled onto another
+    face; this is the angle of one of its axes that lies (nearly) level. `yaw` is used if
+    `turn` is None.
+    """
+    if turn is None:
+        level = yaw
+    else:
+        r = rotation(turn)
+        k = int(np.argmax(np.abs(r[2, :])))
+        across = r[:, (k + 1) % 3]
+        level = math.atan2(across[1], across[0])
+    quarter = math.pi / 2
+    return level - quarter * round(level / quarter)
+
+
 def up_axis(turn):
     """Return the cube's axis that points most nearly up, as a unit vector with z > 0."""
     r = rotation(turn)

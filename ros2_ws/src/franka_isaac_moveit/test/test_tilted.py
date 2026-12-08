@@ -1,8 +1,9 @@
 """Grips of a tilted cube: square to the cube, fingers on two opposite faces."""
 import math
 
-from franka_isaac_moveit.tilted import grips, quaternion, rotation, tilt_deg, up_axis
+from franka_isaac_moveit.tilted import grips, lying_yaw, quaternion, rotation, tilt_deg, up_axis
 import numpy as np
+import pytest
 
 FINGERTIP, TIP_CLEARANCE, APPROACH = 0.128, 0.015, 0.10
 
@@ -37,3 +38,25 @@ def test_a_tilted_cube_is_gripped_down_its_upmost_axis_on_two_opposite_faces():
         assert min(abs(rotation(turn)[:, j] @ hand[:, 1]) for j in range(3)) < 1e-9
         assert max(abs(rotation(turn)[:, j] @ hand[:, 1]) for j in range(3)) > 1 - 1e-9
         assert np.allclose(start - grip, a * APPROACH)
+
+
+def quat_mul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz)
+
+
+def about(axis, degrees):
+    half = math.radians(degrees) / 2
+    return (*(math.sin(half) * a for a in axis), math.cos(half))
+
+
+def test_a_cubes_yaw_whichever_face_it_lies_on():
+    flat = about((0, 0, 1), 10)
+    rolled = quat_mul(flat, about((1, 0, 0), 90))       # rolled onto a side, then turned
+    on_end = quat_mul(about((0, 0, 1), -30), about((0, 1, 0), 90))
+    assert math.degrees(lying_yaw(flat)) == pytest.approx(10, abs=1e-6)
+    assert math.degrees(lying_yaw(rolled)) == pytest.approx(10, abs=1e-6)
+    assert math.degrees(lying_yaw(on_end)) == pytest.approx(-30, abs=1e-6)
+    assert lying_yaw(None, math.radians(50)) == pytest.approx(math.radians(-40))

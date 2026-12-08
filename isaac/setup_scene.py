@@ -54,6 +54,12 @@ GRIPPER_TOPIC = 'isaac_gripper_commands'
 ARM_LINKS = ['panda_link7', 'panda_hand', 'panda_leftfinger', 'panda_rightfinger']
 CUBE_SIZE = 0.05     # m; the Franka gripper opens to 0.08
 CUBE_MASS = 0.1      # kg, a small wooden block
+# m from a cube within which PhysX makes contacts with it (a pair: the two offsets added). Left
+# to PhysX, a cube lowered 1 mm beside another got an impulse on its bottom edge from the other's
+# top edge while 0.18 to 0.81 mm apart, turned 40 degrees between the fingers and fell 33 mm off:
+# contacts within the offset are solved ahead, as if the gap would close in the step. Two cubes'
+# 0.3 mm make 0.6 mm, less than the 1 mm a picture leaves between them.
+CUBE_CONTACT_OFFSET = 0.0003
 FRICTION = 1.0       # rubber-like fingertips on wood; combined with "max", so the cube's value wins
 COLOURS = {'red': (0.85, 0.15, 0.12), 'blue': (0.15, 0.3, 0.85), 'green': (0.15, 0.7, 0.25),
            'yellow': (0.9, 0.78, 0.1)}
@@ -313,6 +319,9 @@ def place_cubes(stage, layout):
         cube.AddOrientOp().Set(turn * Gf.Quatf(rotation.GetQuat()))
         prim = cube.GetPrim()
         UsdPhysics.CollisionAPI.Apply(prim)
+        collision = PhysxSchema.PhysxCollisionAPI.Apply(prim)
+        collision.CreateContactOffsetAttr().Set(CUBE_CONTACT_OFFSET)
+        collision.CreateRestOffsetAttr().Set(0.0)
         UsdPhysics.RigidBodyAPI.Apply(prim)
         UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(CUBE_MASS)
         UsdShade.MaterialBindingAPI.Apply(prim).Bind(
