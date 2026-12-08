@@ -107,10 +107,20 @@ def waits_for(kind, cubes, at, along='y', cubes_now=None, height=None, grid=None
     goals = layout(kind, cubes, at, along, height, grid)
     final = expected(kind, cubes, at, along, height, grid)
     now = {name: xy[:2] for name, xy in (cubes_now or {}).items() if name in goals}
-    return {cube: (set(goal) if isinstance(goal, list) else set())
-            | {other for other, xy in now.items()
-               if other != cube and math.dist(xy, final[cube][:2]) < APART}
-            for cube, goal in goals.items()}
+    waits = {cube: (set(goal) if isinstance(goal, list) else set())
+             | {other for other, xy in now.items()
+                if other != cube and math.dist(xy, final[cube][:2]) < APART}
+             for cube, goal in goals.items()}
+    if kind == 'drawing':
+        # A picture's cubes come in drawing.order, each with a free axis for the fingers when
+        # its turn comes; taken out of that order, a cube was put down last between three
+        # neighbours, no axis free, and came down tilted 12 mm off. Each waits for the cubes of
+        # the cells beside it that come before it.
+        cells = drawing.order(drawing.parse(grid))
+        for i, (cube, cell) in enumerate(zip(cubes, cells)):
+            waits[cube] |= {cubes[j] for j, other in enumerate(cells[:i])
+                            if abs(other[0] - cell[0]) + abs(other[1] - cell[1]) == 1}
+    return waits
 
 
 def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0.25, 0.25)),

@@ -15,6 +15,7 @@ import argparse
 from dataclasses import asdict
 import datetime
 import json
+import math
 import os
 import pathlib
 import time
@@ -114,8 +115,9 @@ class RobotTable:
         before = dict(now_of(self.task))
         built, results, spots, why = build_shape(self.task, self.truth, args, self.record,
                                                  self.stop)
-        # Where each cube laid came from, in the order laid: clear() puts them back in reverse.
-        self.last_picture = [(r.cube, before[r.cube][:2]) for r in results
+        # Where each cube laid came from, level too, in the order laid: clear() puts them back
+        # in reverse, one taken off a stack back onto it.
+        self.last_picture = [(r.cube, before[r.cube]) for r in results
                              if not r.error and r.cube in before]
         self.record({'drawing': picture, 'cubes': args.cubes, 'built_by_truth': built,
                      'spots': spots})
@@ -139,7 +141,14 @@ class RobotTable:
                 self.last_picture = picture[:len(picture) - done]
                 return f'stopped by the user, {done} of {len(picture)} cubes put back'
             self.count += 1
-            result = self.task.run(Task(f'clear{self.count}', name, to=list(spot)))
+            # Taken from the top of a stack: back onto the cube now under that spot. Put on the
+            # table there, a cube came down on that cube, 48 mm up.
+            below = [n for n, (x, y, level) in now_of(self.task).items()
+                     if spot[2] and level == spot[2] - 1 and n != name
+                     and math.dist((x, y), spot[:2]) < CUBE_SIZE / 2]
+            job = (Task(f'clear{self.count}', name, onto=below[0]) if below else
+                   Task(f'clear{self.count}', name, to=list(spot[:2])))
+            result = self.task.run(job)
             self.record(result)
             if result.error:
                 return f'could not put {name} back: {result.error}'

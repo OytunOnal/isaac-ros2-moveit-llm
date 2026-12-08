@@ -1,6 +1,7 @@
 """Shapes become pick-and-place tasks in order, onto free spots only."""
 import math
 
+from franka_isaac_moveit import drawing
 from franka_isaac_moveit.shapes import (expected, free_place, plan, ROW_APART, ShapeError,
                                         STEP, waits_for)
 import pytest
@@ -127,3 +128,17 @@ def test_a_free_place_keeps_clear_of_the_shape_s_own_cubes_too_when_it_can():
     at = free_place('row', ['red_1', 'green_1'], 'y', now)
     assert all(math.dist(spot[:2], xy) >= 0.10 for spot in
                expected('row', ['red_1', 'green_1'], at, 'y').values() for xy in now.values())
+
+
+def test_a_pictures_cubes_wait_for_the_cells_beside_them_that_come_first():
+    # The tree whose bottom row went wrong: the cell of blue_4 came first in the order, but was
+    # laid last, between green_1, red_4 and red_3.
+    grid = ['...Y...', '..G.G..', '.R.Y.B.', 'GBRGRBG', '...R...']
+    cells = drawing.parse(grid)
+    order = drawing.order(cells)
+    cubes = [f'{cells[c]}_{i}' for i, c in enumerate(order)]
+    waits = waits_for('drawing', cubes, AT, 'y', {}, grid=grid)
+    for i, cell in enumerate(order):
+        for j, other in enumerate(order):
+            beside = abs(other[0] - cell[0]) + abs(other[1] - cell[1]) == 1
+            assert (cubes[j] in waits[cubes[i]]) == (beside and j < i), (cell, other)
