@@ -124,6 +124,23 @@ def waits_for(kind, cubes, at, along='y', cubes_now=None, height=None, grid=None
     return waits
 
 
+def by_side(cubes, cubes_now, along='y'):
+    """
+    Return the cubes of towers by colour, colour by colour along the row as they now stand.
+
+    Each colour's tower goes on the side of the row where its cubes are, whatever order the
+    colours were named in. Named blue first, the blue tower's cell was where a red cube still
+    stood: the towers went to the table's edge by the robot's base, and a grip there slipped.
+    Within a colour the order is kept (bottom first).
+    """
+    axis = 1 if along == 'y' else 0
+    side = {}
+    for name in dict.fromkeys(map(colour, cubes)):
+        mine = [cubes_now[c][axis] for c in cubes if colour(c) == name and c in cubes_now]
+        side[name] = sum(mine) / len(mine) if mine else 0.0
+    return sorted(cubes, key=lambda c: side[colour(c)])
+
+
 def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0.25, 0.25)),
                clear=0.10, step=0.01, height=None, grid=None):
     """

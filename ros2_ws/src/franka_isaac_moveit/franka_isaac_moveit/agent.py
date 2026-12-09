@@ -416,6 +416,8 @@ class FakeTable:
         if missing:
             return f'no cube called {", ".join(missing)}: call see for the names'
         now = {n: tuple(v) for n, v in self.cubes.items()}
+        if shape == 'stacks':       # as the robot does (pick_place.plan_shape)
+            cubes = shapes.by_side(cubes, now, along)
         try:
             if at is None:
                 at = shapes.free_place(shape, cubes, along, now, height=height)

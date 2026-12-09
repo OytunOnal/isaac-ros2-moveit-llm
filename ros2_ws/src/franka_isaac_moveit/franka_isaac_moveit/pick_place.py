@@ -27,7 +27,7 @@ import time
 from franka_isaac_moveit.arm import Arm, hand_at, NoPlan, TABLE_TOP
 from franka_isaac_moveit.drawing import beside, NUDGE, NUDGE_TRIES, nudged
 from franka_isaac_moveit.grasp import deepest_cut, fold, free_spot, GRIP_OPENING, ranked_yaws
-from franka_isaac_moveit.shapes import (drawing_cubes, expected, free_place, KINDS, plan,
+from franka_isaac_moveit.shapes import (by_side, drawing_cubes, expected, free_place, KINDS, plan,
                                         ShapeError, waits_for)
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
@@ -693,6 +693,8 @@ def plan_shape(task: PickPlace, args):
             if hidden:  # a plan of tasks needs no poses but the bases': it went on seeing nothing
                 raise ShapeError(f'the camera does not see {", ".join(hidden)}')
     now = now_of(task)
+    if args.shape == 'stacks':                  # each colour's tower on its cubes' side
+        args.cubes = ','.join(by_side(args.cubes.split(','), now, args.along))
     grid = getattr(args, 'grid', None)
     # A cube the arm cannot reach is found now, not at its task with the shape half built: one
     # dropped 0.27 m from the base had no posture where the line down to it starts.

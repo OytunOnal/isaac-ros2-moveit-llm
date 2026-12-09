@@ -1,7 +1,7 @@
 """Shapes become pick-and-place tasks in order, onto free spots only."""
 import math
 
-from franka_isaac_moveit import drawing
+from franka_isaac_moveit import drawing, shapes
 from franka_isaac_moveit.shapes import (expected, free_place, plan, ROW_APART, ShapeError,
                                         STEP, waits_for)
 import pytest
@@ -158,3 +158,17 @@ def test_a_free_place_keeps_the_hand_s_body_clear_of_towers():
     at = free_place('pyramid', reds, 'y', now, near=(0.50, 0.0))
     assert all(math.dist(spot[:2], (0.38, 0.0)) >= 0.14
                for spot in expected('pyramid', reds, at, 'y').values())
+
+
+def test_towers_by_colour_stand_where_they_do_whatever_order_the_colours_come_in():
+    # Listed blue first, the blue tower's cell was where a red cube still stood: the towers went
+    # to the table's edge by the robot's base, and a grip there slipped.
+    now = {'blue_1': (0.38, 0.15, 0), 'blue_2': (0.50, 0.0, 0), 'green_1': (0.45, 0.20, 0),
+           'green_2': (0.60, -0.05, 0), 'red_1': (0.40, -0.15, 0), 'red_2': (0.55, 0.10, 0),
+           'red_3': (0.62, -0.18, 0)}
+    reds_first = ['red_1', 'red_2', 'red_3', 'green_1', 'green_2', 'blue_1', 'blue_2']
+    blues_first = ['blue_1', 'blue_2', 'green_1', 'green_2', 'red_1', 'red_2', 'red_3']
+    places = {free_place('stacks', shapes.by_side(cubes, now), 'y', now)
+              for cubes in (reds_first, blues_first)}
+    assert places == {(0.38, 0.0)}
+    assert shapes.by_side(blues_first, now)[:3] == ['red_1', 'red_2', 'red_3']
