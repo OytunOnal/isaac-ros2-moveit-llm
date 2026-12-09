@@ -45,6 +45,8 @@ import yaml
 CUBE_SIZE = 0.05        # m, as in isaac/setup_scene.py
 FINGERTIP = 0.128       # m from panda_hand to the end of the fingers (measured in Isaac)
 TIP_CLEARANCE = 0.015   # m between the fingertips and the cube's bottom when gripping
+# m from panda_hand down to a gripped cube's centre, gripped flat or tilted (tilted.grips)
+HAND_OVER_CENTRE = FINGERTIP + TIP_CLEARANCE - CUBE_SIZE / 2
 APPROACH = 0.10         # m above the grip height: where straight-down moves start and end
 RELEASE = 0.0           # m above where the cube would rest when the fingers open: set it down
 # m: a picture's cube seen further than this from its cell is put down again (build_shape);
@@ -545,8 +547,7 @@ class Moves:
         top cube off one of them.
         """
         tops = [p.z + CUBE_SIZE / 2 for n, p in self.task.cubes().items() if n != self.name]
-        hand_over_centre = self.grip_z - self.cube.z
-        clear = max(tops, default=TABLE_TOP) + CARRY_CLEAR + CUBE_SIZE / 2 + hand_over_centre
+        clear = max(tops, default=TABLE_TOP) + CARRY_CLEAR + CUBE_SIZE / 2 + HAND_OVER_CENTRE
         return max(base_z + APPROACH, clear)
 
     def holding(self):
@@ -599,6 +600,8 @@ class Moves:
         that was onto the tower the cube had come off, which the controller aborted after
         pushing the cube off the tower.
         """
+        if self.cube is None:
+            return self.set_down_free()
         if self.tilted:
             frame, grip, start, a = self.tilted
             self.arm.move_pose(hand_at(start, frame), then_line_to=hand_at(grip, frame))
@@ -607,6 +610,23 @@ class Moves:
                            then_down_to=self.grip_z)
         return self.arm.move_hand(self.cube.x, self.cube.y, self.grip_z, self.pick_yaw,
                                   linear=True)
+
+    def set_down_free(self):
+        """
+        Set a cube held from before this task down on a free spot of the table.
+
+        Where it came from is unknown: this task picked nothing. Opened where the hand is, at
+        ready, it would fall half a metre onto the table.
+        """
+        goals = [tuple(self.job.to)] if self.job.to else []
+        spot = free_spot((0.50, 0.0), self.task.cube_poses(),
+                         keep_off=goals + self.task.reserved)
+        if spot is None:
+            raise RuntimeError('no free spot on the table to set the held cube down')
+        grip_z = TABLE_TOP + TIP_CLEARANCE + FINGERTIP
+        self.arm.move_hand(*spot, grip_z + APPROACH, 0.0, then_down_to=grip_z)
+        facts = self.arm.move_hand(*spot, grip_z, 0.0, linear=True)
+        return {'set_down_at': [round(v, 3) for v in spot], **(facts or {})}
 
     def leave_it(self):
         """Put down failed: open the fingers where the hand is, rather than stay stuck there."""

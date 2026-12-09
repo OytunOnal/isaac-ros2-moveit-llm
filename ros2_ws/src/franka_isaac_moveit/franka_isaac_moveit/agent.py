@@ -251,38 +251,52 @@ def forget_images(messages):
 
 
 def carry_out(table, name, arguments):
-    """Call the tool on the table; any mistake in the call comes back as text for the model."""
+    """
+    Call the tool on the table; a mistake in the call comes back as text for the model.
+
+    Only reading the call's arguments is guarded: an error inside the robot's run, caught here
+    too, once came back as a call not understood, with the cube still in the hand.
+    """
     try:
-        if name == 'see':
-            return table.see()
-        if name == 'move':
-            onto = arguments.get('onto') or []
-            if isinstance(onto, str):
-                onto = [onto]
-            to = None
-            if not onto:
-                if arguments.get('x') is None or arguments.get('y') is None:
-                    return 'move needs onto, or x and y'
-                to = [float(arguments['x']), float(arguments['y'])]
-            return table.move(arguments['cube'], onto, to)
-        if name == 'build':
-            at = None
-            if arguments.get('x') is not None and arguments.get('y') is not None:
-                at = [float(arguments['x']), float(arguments['y'])]
-            return table.build(arguments['shape'], list(arguments['cubes']),
-                               arguments.get('height'), at, arguments.get('along') or 'y')
-        if name == 'look':
-            return table.look()
-        if name == 'clear':
-            return table.clear()
-        if name == 'draw':
-            at = None
-            if arguments.get('x') is not None and arguments.get('y') is not None:
-                at = [float(arguments['x']), float(arguments['y'])]
-            return table.draw([str(row) for row in arguments['picture']], at)
-        return f'there is no tool called {name}'
+        call = read_call(table, name, arguments)
     except (KeyError, TypeError, ValueError) as error:
         return f'the call was not understood: {error}'
+    return call() if callable(call) else call
+
+
+def read_call(table, name, arguments):
+    """Return the table method to call with the arguments read, or the answer as text."""
+    if name == 'see':
+        return table.see
+    if name == 'move':
+        onto = arguments.get('onto') or []
+        if isinstance(onto, str):
+            onto = [onto]
+        to = None
+        if not onto:
+            if arguments.get('x') is None or arguments.get('y') is None:
+                return 'move needs onto, or x and y'
+            to = [float(arguments['x']), float(arguments['y'])]
+        cube = arguments['cube']
+        return lambda: table.move(cube, onto, to)
+    if name == 'build':
+        at = None
+        if arguments.get('x') is not None and arguments.get('y') is not None:
+            at = [float(arguments['x']), float(arguments['y'])]
+        shape, cubes = arguments['shape'], list(arguments['cubes'])
+        height, along = arguments.get('height'), arguments.get('along') or 'y'
+        return lambda: table.build(shape, cubes, height, at, along)
+    if name == 'look':
+        return table.look
+    if name == 'clear':
+        return table.clear
+    if name == 'draw':
+        at = None
+        if arguments.get('x') is not None and arguments.get('y') is not None:
+            at = [float(arguments['x']), float(arguments['y'])]
+        picture = [str(row) for row in arguments['picture']]
+        return lambda: table.draw(picture, at)
+    return f'there is no tool called {name}'
 
 
 class FakeTable:
