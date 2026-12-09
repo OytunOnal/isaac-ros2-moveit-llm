@@ -66,8 +66,10 @@ panda_hand_controller:
     # A stall counts as done: closing on a cube, the fingers stop at the cube, not at the target.
     allow_stalling: true
     # ISAAC: the stock 0.05 s called the fingers stalled before they had started to move (Isaac runs
-    # at 0.3-0.8x real time) and withdrew the command, so they never opened. 1 s, in sim time.
-    stall_timeout: 1.0
+    # at 0.3-0.8x real time) and withdrew the command, so they never opened. In sim time; with the
+    # threshold below, a close is done exactly this long after it starts, and the fingers stop in
+    # about 0.3 s: 0.5 s. At 1 s, every grip and release waited the rest out.
+    stall_timeout: 0.5
     # ISAAC: fingers resting on a cube report no speed almost always (median and 90th percentile
     # 0.0000 m/s) but spike now and then (to 0.072 m/s, measured). A stall needs stall_timeout
     # without one, so under the stock 0.001 m/s a close at times never finished. Above the spikes,

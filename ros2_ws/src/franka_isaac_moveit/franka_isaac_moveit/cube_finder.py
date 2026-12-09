@@ -30,6 +30,9 @@ FLAT_DEG = 3                # a cube tilted less than this lies flat, turned onl
 # s after a look request: frames received sooner may have been rendered before the arm had left.
 FRESH_AFTER_S = 0.5
 FRAMES_KEPT = 4             # recent images of each kind kept to pair colour with depth
+# The camera's size for a look, and between looks (isaac/setup_scene.py listen_camera_size): at
+# 1280 x 960 every frame the simulation ran at 0.27 of real time, 0.46 at 640 x 480 or less.
+LOOK_SIZE, IDLE_SIZE = (1280, 960), (64, 48)
 
 
 @dataclass
@@ -111,7 +114,7 @@ def main():
     from tf2_msgs.msg import TFMessage
 
     from franka_isaac_moveit.cube_tracker import Tracker
-    from std_msgs.msg import Empty
+    from std_msgs.msg import Empty, String
 
     rclpy.init()
     node = Node('cube_finder')
@@ -150,6 +153,8 @@ def main():
         asked = state.get('asked')
         if asked is None or time.monotonic() < asked + FRESH_AFTER_S:
             return                                      # only frames asked for: see the docstring
+        if (msg.width, msg.height) != LOOK_SIZE:
+            return                                      # the full size is on its way
         state['asked'] = None
         rgb = bridge.imgmsg_to_cv2(msg, 'rgb8')
         k, info_size = state['k']
@@ -168,6 +173,7 @@ def main():
         # around them, not as a fresh sighting.
         remembered.publish(TFMessage(
             transforms=[as_transform(c, msg.header.stamp) for c in out_of_sight]))
+        set_size(IDLE_SIZE)                             # until the next look
 
     def on_moved(msg):
         for t in msg.transforms:
@@ -175,8 +181,18 @@ def main():
             tracker.moved(t.child_frame_id, p.x, p.y, p.z,
                           math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
 
-    node.create_subscription(Empty, 'look_request',
-                             lambda m: state.__setitem__('asked', time.monotonic()), 10)
+    size_pub = node.create_publisher(String, 'camera/size', 10)
+
+    def set_size(size):
+        size_pub.publish(String(data=f'{size[0]}x{size[1]}'))
+
+    def on_look_request(_):
+        state['asked'] = time.monotonic()
+        set_size(LOOK_SIZE)
+
+    node.create_subscription(Empty, 'look_request', on_look_request, 10)
+    # Said again every few seconds between looks: one said at start went before Isaac listened.
+    node.create_timer(3.0, lambda: state.get('asked') is None and set_size(IDLE_SIZE))
     # A new scene (setup_scene.py run again) without restarting MoveIt: forget the cubes.
     node.create_subscription(Empty, 'reset_tracker', lambda m: tracker.reset(), 10)
     node.create_subscription(TFMessage, 'cube_moved', on_moved, 10)

@@ -403,6 +403,44 @@ def publish_camera():
     rebuild_nodes(nodes, connections, values)
 
 
+def listen_camera_size():
+    """
+    Let ROS set the camera's resolution, on camera/size ('1280x960').
+
+    The camera is needed only when the robot looks, and rendered at 1280 x 960 every frame it
+    kept the simulation at 0.27 of real time against 0.46 at 640 x 480 or less (viewport off).
+    cube_finder asks for the full size for a look and a small one after it. Taken in once a frame
+    on Kit's own loop, as isaac/chat_panel.py does.
+    """
+    import asyncio
+    import omni.kit.app
+    import rclpy
+    from std_msgs.msg import String
+    old = getattr(builtins, 'camera_size_listener', None)
+    if old:
+        old['task'].cancel()
+        old['node'].destroy_node()
+    if not rclpy.ok():
+        rclpy.init()
+    node = rclpy.create_node('camera_size')
+
+    def on_size(msg):
+        width, height = (int(v) for v in msg.data.split('x'))
+        for name, value in (('width', width), ('height', height)):
+            og.Controller.set(og.Controller.attribute(f'{GRAPH}/CameraRender.inputs:{name}'),
+                              value)
+
+    node.create_subscription(String, 'camera/size', on_size, 10)
+
+    async def spin():
+        app = omni.kit.app.get_app()
+        while True:
+            await app.next_update_async()
+            rclpy.spin_once(node, timeout_sec=0.0)
+
+    builtins.camera_size_listener = {'node': node, 'task': asyncio.ensure_future(spin())}
+
+
 def rebuild_nodes(nodes, connections, values):
     """(Re)create graph nodes in /ActionGraph: nodes is [(name, type)]; paths are relative to it."""
     existing = [name for name, _ in nodes if og.get_node_by_path(f'{GRAPH}/{name}') is not None]
@@ -471,6 +509,7 @@ add_camera(stage)
 publish_truth([f'{ROBOT}/{link}' for link in ARM_LINKS] + [f'{CUBES}/{name}' for name in cubes]
               + [CAMERA] + ([BIN] if has_bin else []))
 publish_camera()
+listen_camera_size()
 listen_for_gripper()
 for _ in range(SETTLE_FRAMES):         # let the edits settle before Play (see arm_physics)
     await omni.kit.app.get_app().next_update_async()

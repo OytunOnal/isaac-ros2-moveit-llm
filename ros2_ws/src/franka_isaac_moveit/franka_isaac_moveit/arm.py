@@ -134,6 +134,7 @@ class Arm:
         """
         p = goal.pose.position
         tried = 0
+        started = time.monotonic()      # wall time planning and running, for the step record
         if linear:
             plan, planner = self.plan_line(goal, avoid_collisions)
         elif then_line_to is not None:
@@ -155,6 +156,7 @@ class Arm:
                          f'straight line, more than {MAX_STRAY_MM}')
         goal_joints = end_joints(plan.trajectory)
         facts['limit_margin_rad'] = round(self.limit_margin(goal_joints), 2)
+        facts['plan_s'] = round(time.monotonic() - started, 1)
         return self.execute(plan.trajectory, goal_joints, goal.pose, facts)
 
     def plan_to(self, posture, parameters=None):
@@ -338,8 +340,10 @@ class Arm:
         goal, how far the hand is from it, worked out from the measured joint angles (ROS and Isaac
         agree on that to 0.02 mm, see check_kinematics).
         """
+        started = time.monotonic()
         status = self.moveit.execute(trajectory, controllers=[])
-        facts = {**(planned or {}), 'controller': str(status.status),
+        facts = {**(planned or {}), 'run_s': round(time.monotonic() - started, 1),
+                 'controller': str(status.status),
                  **self.joint_error(goal_joints)}
         if hand_goal is not None:
             distance, angle = self.hand_error(hand_goal)
@@ -384,12 +388,13 @@ class Arm:
         goal.command.effort = [GRIP_EFFORT]
         if not self.gripper.wait_for_server(timeout_sec=10.0):
             raise RuntimeError('panda_hand_controller is not running')
+        started = time.monotonic()
         sent = wait(self.node, self.gripper.send_goal_async(goal))
         if not sent.accepted:
             raise RuntimeError(f'the gripper rejected the goal {position}')
         result = wait(self.node, sent.get_result_async()).result
         return {'fingers_mm': round(result.state.position[0] * 1000, 1),
-                'stalled': result.stalled}
+                'stalled': result.stalled, 'fingers_s': round(time.monotonic() - started, 1)}
 
     def finger_position(self):
         """Return where the fingers are now (m per finger), from the joint states."""
