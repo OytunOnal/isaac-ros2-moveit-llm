@@ -16,6 +16,12 @@ FINGER_THICKNESS = 0.0685 - 0.04            # m: fully open (0.04 a finger) they
 FINGER_OUTER = GRIP_OPENING / 2 + FINGER_THICKNESS  # m from the hand's centre, at GRIP_OPENING
 FINGER_HALF_WIDTH = 0.0105  # m, across the finger axis
 MARGIN = 0.005              # m kept clear besides; placing is good to about 1.5 mm
+# The hand's body, from its collision mesh (moveit_resources_panda_description hand.stl): 104 mm
+# out along the finger axis, 31.6 mm across it, its bottom 46 mm above the fingertips. Setting a
+# cube on the table, that is 60 mm up: a cube passes under it, a tower two high does not.
+BODY_HALF_LENGTH = 0.104    # m, along the finger axis
+BODY_HALF_WIDTH = 0.0316    # m, across it
+BODY_ABOVE_TIPS = 0.046     # m
 
 
 def free_yaws(x, y, yaw, fingertip_z, others):
@@ -56,13 +62,8 @@ def ranked_yaws(x, y, yaw, fingertip_z, others):
 
 
 def in_the_way(cube, x, y, along, across, fingertip_z):
-    if cube.z + CUBE_SIZE / 2 <= fingertip_z:
-        return False
-    dx, dy = cube.x - x, cube.y - y
-    return (abs(dx * across[0] + dy * across[1]) - reach(cube.yaw, across)
-            < FINGER_HALF_WIDTH + MARGIN
-            and abs(dx * along[0] + dy * along[1]) - reach(cube.yaw, along)
-            < FINGER_OUTER + MARGIN)
+    """Whether the fingers, or the hand's body above them, come within MARGIN of `cube`."""
+    return overlap(cube, x, y, along, across, fingertip_z) > -MARGIN
 
 
 def deepest_cut(x, y, hand_yaw, fingertip_z, others):
@@ -74,13 +75,22 @@ def deepest_cut(x, y, hand_yaw, fingertip_z, others):
 
 
 def overlap(cube, x, y, along, across, fingertip_z):
-    """Return how deep (m) the fingers would cut into `cube`; 0 or less if they miss it."""
-    if cube.z + CUBE_SIZE / 2 <= fingertip_z:
-        return -math.inf
+    """
+    Return how deep (m) the fingers or the hand's body would cut into `cube`; 0 or less if not.
+
+    Each is a box seen from above: the fingers from the fingertips up, the body from
+    BODY_ABOVE_TIPS above them. A cube whose top is below a box's bottom is never in its way.
+    """
+    top = cube.z + CUBE_SIZE / 2
     dx, dy = cube.x - x, cube.y - y
     gap_across = abs(dx * across[0] + dy * across[1]) - reach(cube.yaw, across)
     gap_along = abs(dx * along[0] + dy * along[1]) - reach(cube.yaw, along)
-    return min(FINGER_HALF_WIDTH - gap_across, FINGER_OUTER - gap_along)
+    cuts = [-math.inf]
+    if top > fingertip_z:
+        cuts.append(min(FINGER_HALF_WIDTH - gap_across, FINGER_OUTER - gap_along))
+    if top > fingertip_z + BODY_ABOVE_TIPS:
+        cuts.append(min(BODY_HALF_WIDTH - gap_across, BODY_HALF_LENGTH - gap_along))
+    return max(cuts)
 
 
 def reach(yaw, direction):
@@ -101,6 +111,8 @@ FREE_AREA = ((0.33, 0.68), (-0.25, 0.25))   # m, x and y in panda_link0
 SPOT_STEP = 0.01                            # m between spots tried
 APART = 2 * CUBE_SIZE / 2 * math.sqrt(2) + MARGIN   # m: two cubes turned any way cannot touch
 TABLE_TIPS = 0.014                          # m: fingertips' height setting a cube on the table
+# m: a cube set on the table this far from a cube on another, the hand's body misses it either way
+TOWER_APART = BODY_HALF_LENGTH + CUBE_SIZE / 2 * math.sqrt(2) + MARGIN
 
 
 def free_spot(near, cubes, keep_off=(), keep_off_by=0.12):

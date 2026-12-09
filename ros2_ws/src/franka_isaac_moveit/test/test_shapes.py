@@ -142,3 +142,13 @@ def test_a_pictures_cubes_wait_for_the_cells_beside_them_that_come_first():
         for j, other in enumerate(order):
             beside = abs(other[0] - cell[0]) + abs(other[1] - cell[1]) == 1
             assert (cubes[j] in waits[cubes[i]]) == (beside and j < i), (cell, other)
+
+
+def test_a_free_place_keeps_the_hand_s_body_clear_of_towers():
+    # A pyramid set 120 mm from a tower two cubes high: the hand's body knocked the tower over.
+    now = {'blue_1': (0.38, 0.0, 0), 'blue_2': (0.38, 0.0, 1),
+           'red_1': (0.62, -0.18, 0), 'red_2': (0.55, 0.15, 0), 'red_3': (0.62, 0.18, 0)}
+    reds = ['red_1', 'red_2', 'red_3']
+    at = free_place('pyramid', reds, 'y', now, near=(0.50, 0.0))
+    assert all(math.dist(spot[:2], (0.38, 0.0)) >= 0.14
+               for spot in expected('pyramid', reds, at, 'y').values())

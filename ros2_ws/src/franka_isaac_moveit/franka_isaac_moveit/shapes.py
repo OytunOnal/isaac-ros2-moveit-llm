@@ -20,6 +20,7 @@ by Isaac's truth once it is built.
 import math
 
 from franka_isaac_moveit import drawing
+from franka_isaac_moveit.grasp import TOWER_APART
 
 CUBE_SIZE = 0.05
 GAP = 0.001             # m between neighbours: placing was within 1 mm in the pyramid
@@ -132,7 +133,9 @@ def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0
     the shape must plan (no spot taken), and the cubes must stand `clear` of every spot, leaving
     the fingers room: first every cube, then, with no such place, only those not in the shape.
     Kept clear of the others only, a shape was put in among its own cubes still to be moved,
-    and the first of them boxed in the next.
+    and the first of them boxed in the next. A cube on another (level 1 or more) stands higher
+    than the hand's body comes down beside a cube on the table, so the spots keep TOWER_APART
+    from it: 120 mm from a tower two high, the body knocked the tower over.
     """
     (x_low, x_high), (y_low, y_high) = area
     near = near or NEAR.get(kind, (0.50, 0.0))
@@ -142,6 +145,8 @@ def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0
     centres.sort(key=lambda c: math.dist(c, near))
     everyone = [xy[:2] for xy in cubes_now.values()]
     not_in_it = [xy[:2] for name, xy in cubes_now.items() if name not in cubes]
+    towers = [xyl[:2] for name, xyl in cubes_now.items()
+              if name not in cubes and len(xyl) > 2 and xyl[2] >= 1]
     for others in (everyone, not_in_it):
         for at in centres:
             spots = [xyl[:2] for xyl in expected(kind, cubes, at, along, height,
@@ -149,6 +154,8 @@ def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0
             if not all(x_low <= x <= x_high and y_low <= y <= y_high for x, y in spots):
                 continue
             if any(math.dist(spot, other) < clear for spot in spots for other in others):
+                continue
+            if any(math.dist(spot, tower) < TOWER_APART for spot in spots for tower in towers):
                 continue
             try:
                 plan(kind, cubes, at, along, cubes_now, height=height, grid=grid)

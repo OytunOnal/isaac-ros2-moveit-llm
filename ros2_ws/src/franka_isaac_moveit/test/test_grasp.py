@@ -92,3 +92,13 @@ def test_how_deep_the_fingers_cut_brushing_is_no_cut():
     landed = [Cube(0.5, 0.0595 + 0.025 - 0.010)]            # 10 mm under a finger
     assert deepest_cut(0.5, 0.0, 0.0, TIPS, brushed) == 0.0
     assert math.isclose(deepest_cut(0.5, 0.0, 0.0, TIPS, landed), 0.010)
+
+
+def test_a_tower_two_high_beside_the_hand_s_body_rules_that_way_out():
+    # The hand's body, 204 mm long along the fingers, comes down 46 mm above the fingertips:
+    # setting a cube on the table 120 mm from a tower two cubes high, it knocked the tower over.
+    tower = [Cube(0.38, 0.0), Cube(0.38, 0.0, Z + 0.05)]
+    assert free_yaws(0.50, 0.0, 0.0, TIPS, tower) == [0.0]
+    assert free_yaws(0.50, 0.0, 0.0, TIPS, tower[:1]) == [0.0, math.pi / 2]   # one cube: under it
+    assert free_yaws(0.50, 0.0, 0.0, TIPS, [Cube(0.33, 0.0), Cube(0.33, 0.0, Z + 0.05)]) == [
+        0.0, math.pi / 2]                                                       # past its end

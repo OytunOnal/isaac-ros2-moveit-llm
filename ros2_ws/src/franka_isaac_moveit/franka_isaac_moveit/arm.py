@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from control_msgs.action import ParallelGripperCommand
 from franka_isaac_moveit.tilted import quaternion
 from geometry_msgs.msg import Pose, PoseStamped
+from moveit.core.collision_detection import CollisionRequest, CollisionResult
 from moveit.core.robot_state import RobotState, robotStateToRobotStateMsg
 from moveit.core.robot_trajectory import RobotTrajectory
 from moveit.planning import MoveItPy, PlanRequestParameters
@@ -201,11 +202,17 @@ class Arm:
         # The service returned waypoints without times (the controller aborted at once); time
         # them here.
         line.apply_totg_time_parameterization(LINE_SPEED, LINE_SPEED)
-        if avoid_collisions:            # every waypoint (is_path_valid took no trajectory here)
-            with self.scene.read_only() as scene:
+        with self.scene.read_only() as scene:
+            if avoid_collisions:        # every waypoint (is_path_valid took no trajectory here)
                 if any(scene.is_state_colliding(state, ARM_GROUP, False)
                        for state, _duration in line):
                     return None
+            # Else the fingers may touch cubes (they go down beside them), but nothing else of the
+            # robot may touch the table or a cube. Unchecked, the hand's body, 20 cm long along the
+            # fingers, came down beside a tower two cubes high with its bottom below the tower's
+            # top, and knocked the tower over (PhysX's contact report: 2.5 N s on panda_hand).
+            elif body_touches(scene, line):
+                return None
         return line
 
     def rise(self, dz):
@@ -461,6 +468,35 @@ def stray(trajectory, point, line):
         along = sum(a * b for a, b in zip(d, line))
         off = max(off, math.sqrt(max(0.0, sum(v * v for v in d) - along * along)))
     return round(off * 1000, 1)
+
+
+def body_touches(scene, line):
+    """
+    Return whether a part of the robot other than the fingers touches the table or a cube.
+
+    The fingers, and a cube they hold, may: going down beside cubes is what they are for. MoveIt's
+    Python binding gives no contact pairs (collision_detection::Contact is not registered), so
+    those are allowed in the collision matrix for the check, and taken back after it.
+    """
+    message = scene.planning_scene_message
+    world = [o.id for o in message.world.collision_objects]
+    allowed = FINGERS + [a.object.id for a in message.robot_state.attached_collision_objects]
+    acm = scene.allowed_collision_matrix
+    for part in allowed:
+        for name in world:
+            acm.set_entry(part, name, True)
+    try:
+        for state, _duration in line:
+            state.update()
+            result = CollisionResult()
+            scene.check_collision(CollisionRequest(), result, state, acm)    # returns None
+            if result.collision:
+                return True
+        return False
+    finally:
+        for part in allowed:
+            for name in world:
+                acm.set_entry(part, name, False)
 
 
 def wait(node, future, timeout_s=30.0):
