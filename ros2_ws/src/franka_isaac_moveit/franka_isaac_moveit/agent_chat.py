@@ -20,6 +20,7 @@ import datetime
 import json
 import os
 import pathlib
+import threading
 import time
 import traceback
 
@@ -100,16 +101,24 @@ def main():
     truth.wait_for({'panda_hand'})
     history = []
     say(status_pub, 'ready')
-    last_state = 0.0
+    # Said every STATE_S from a thread of its own: said from this loop, it went quiet for the
+    # whole of a command (the loop waits on it), and the panel showed the robot offline while
+    # it built a pyramid.
+    state = {'now': 'idle'}
+
+    def tell_state():
+        while rclpy.ok():
+            state_pub.publish(String(data=state['now']))
+            time.sleep(STATE_S)
+
+    threading.Thread(target=tell_state, daemon=True).start()
     while rclpy.ok():
         rclpy.spin_once(io, timeout_sec=0.1)
-        if time.monotonic() - last_state > STATE_S:
-            state_pub.publish(String(data='idle'))
-            last_state = time.monotonic()
         if not inbox:
             continue
         command = inbox.pop(0)
         asked['stop'] = False
+        state['now'] = 'busy'
         state_pub.publish(String(data='busy'))
         record({'command': command, 'model': agent.MODEL})
         start = time.monotonic()
@@ -129,6 +138,7 @@ def main():
         seconds = round(time.monotonic() - start, 1)
         record({'answer': answer, 'calls': calls, 'seconds': seconds, 'usage': agent.USAGE})
         say(reply_pub, answer)
+        state['now'] = 'idle'
         state_pub.publish(String(data='idle'))
     os._exit(0)         # MoveItPy crashes the process while it is torn down; see pick_place
 

@@ -914,7 +914,8 @@ def main():
                         'with --cubes, centred at --to')
     parser.add_argument('--cubes', default=NONE, help='its cubes in building order')
     parser.add_argument('--along', default='y', choices=['x', 'y'], help='the axis its rows run')
-    parser.add_argument('--height', type=int, default=0, help='cubes a tower of stacks holds')
+    parser.add_argument('--height', type=int, default=0,
+                        help='cubes a tower of stacks holds; 0: one tower per colour')
     parser.add_argument('--grid', default=None,
                         help='drawing: its rows, comma separated, e.g. R.G,.B. (see drawing.py)')
     parser.add_argument('--where', default='given', choices=['given', 'free'],

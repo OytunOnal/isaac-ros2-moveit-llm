@@ -96,9 +96,15 @@ def test_towers_by_colour_go_to_the_robots_side_when_it_is_free():
     assert free_place('tower', ['red_1'], 'y', now) != at     # other shapes: near the middle
 
 
-def test_stacks_need_a_height():
+def test_stacks_without_a_height_make_one_tower_per_colour():
+    # Asked to sort into towers, the model left the height out, was told to give one, and asked
+    # again: the panel showed the build twice.
+    cubes = ['red_1', 'red_2', 'red_3', 'green_1', 'green_2']
+    towers = expected('stacks', cubes, AT, 'y')
+    assert {towers[c][2] for c in cubes} == {0, 1, 2}
+    assert len({towers[c][:2] for c in cubes}) == 2
     with pytest.raises(ShapeError, match='height'):
-        plan('stacks', ['red_1'], AT)
+        plan('stacks', ['red_1'], AT, height=-1)
 
 
 def test_a_cube_where_the_robot_found_it_takes_more_room_than_one_the_plan_put_down():

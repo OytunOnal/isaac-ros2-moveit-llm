@@ -90,11 +90,12 @@ TOOLS = [
     {'name': 'build',
      'description': 'Build a shape from cubes, in the order given (bottom first). row: side by '
                     'side. tower: each on the one before. pyramid: 3 or 6 cubes. sort: a row '
-                    'per colour. stacks: towers per colour, height cubes each.',
+                    'per colour. stacks: towers per colour, height cubes each, or one per colour.',
      'input_schema': {'type': 'object', 'properties': {
          'shape': {'type': 'string', 'enum': list(shapes.KINDS)},
          'cubes': {'type': 'array', 'items': {'type': 'string'}},
-         'height': {'type': 'integer', 'description': 'stacks only: cubes per tower'},
+         'height': {'type': 'integer',
+                    'description': 'stacks only: cubes per tower; left out, one per colour'},
          'x': {'type': 'number'}, 'y': {'type': 'number'},
          'along': {'type': 'string', 'enum': ['x', 'y']}},
          'required': ['shape', 'cubes']}},

@@ -8,8 +8,8 @@ stands (`at`, its centre on the table) and the axis its rows run along:
     tower     c / b / a         each on the one before
     pyramid   3 + 2 + 1 or 2 + 1: a row, then each cube across two below it
     sort      a row per colour (the colour is the name's start: red_2 is red), rows apart
-    stacks    towers per colour, at most `height` cubes each, side by side in one row; a cell
-              left empty between colours
+    stacks    towers per colour, at most `height` cubes each (no height: one per colour), side
+              by side in one row; a cell left empty between colours
     drawing   a picture on the table, a grid of cells (drawing.py); the cubes in drawing.order()
 
 plan() turns a shape into tasks in pick_place's form ({label, cube, to} or {label, cube, onto}),
@@ -205,8 +205,10 @@ def layout(kind, cubes, at, along='y', height=None, grid=None):
             goals.update(zip(members, spots(len(members), row_at, along)))
         return goals
     if kind == 'stacks':
-        if not height or height < 1:
-            raise ShapeError('stacks need a height: how many cubes a tower holds')
+        if not height:              # none given (the command line's 0): one tower per colour
+            height = max(sum(colour(c) == name for c in cubes) for name in map(colour, cubes))
+        if height < 1:
+            raise ShapeError('stacks need a height of 1 or more: how many cubes a tower holds')
         towers = []         # (colour, cubes bottom up), colour by colour in first-named order
         for name in dict.fromkeys(colour(c) for c in cubes):
             members = [c for c in cubes if colour(c) == name]
