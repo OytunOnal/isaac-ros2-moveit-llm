@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 CUBE_SIZE = 0.05
+TABLE_TOP = -0.0014         # m in panda_link0, as in arm.py
 SATURATION, VALUE = 100, 60
 HUES = {'red': [(0, 10), (170, 179)], 'yellow': [(18, 34)], 'green': [(40, 85)],
         'blue': [(95, 130)]}
@@ -42,6 +43,8 @@ class Face:
     centre: np.ndarray      # of the visible part
     points: np.ndarray      # Nx3
     pixels: np.ndarray      # Nx2 (u, v)
+    # (low, high) z of the cube it belongs to, when known from where in a tower's side it is
+    heights: tuple = None
 
 
 @dataclass
@@ -176,6 +179,18 @@ def planar_faces(pixels, points, normals, intrinsics, depth):
         count = max(count, round(long_side / CUBE_SIZE))
     if count == 1:
         return [Face(normal, centre, pts, np.column_stack([us, vs]))]
+    if abs(normal[2]) < RIGHT_ANGLE and abs(vt[0][2]) > 1 - RIGHT_ANGLE:
+        # A tower's side, its cubes lying flat: they meet every CUBE_SIZE above the table. Split
+        # by where its points bunched (k-means), a red tower's side three high, seen at 84
+        # degrees, was cut at 37 and 88 mm; faces of two levels grouped, and a fourth red cube
+        # showed between two others.
+        # Each piece is a whole cube's side from TABLE_TOP + k CUBE_SIZE up, though seen near
+        # edge-on its pixels by the edges were lost: 37 of its 50 mm showed at 640 x 480.
+        level = np.floor((pts[:, 2] - TABLE_TOP) / CUBE_SIZE).astype(int)
+        return [Face(normal, pts[level == k].mean(axis=0), pts[level == k],
+                     np.column_stack([us, vs])[level == k],
+                     (TABLE_TOP + k * CUBE_SIZE, TABLE_TOP + (k + 1) * CUBE_SIZE))
+                for k in np.unique(level) if (level == k).sum() >= MIN_FACE_PIXELS]
     criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 1e-5)
     _, labels, _ = cv2.kmeans(pts.astype(np.float32), count, None, criteria, 5,
                               cv2.KMEANS_PP_CENTERS)
@@ -249,7 +264,10 @@ def cube_from_faces(colour, faces):
     for face in faces[1:]:
         if all(abs(face.normal @ a) < RIGHT_ANGLE for a in axes):
             axes.append(face.normal)
-    if len(axes) == 1:              # one face: its edges give the other two axes
+    if len(axes) == 1 and faces[0].heights is not None:     # a flat cube's side in a tower
+        up = np.array([0, 0, 1.0]) - axes[0][2] * axes[0]
+        axes.append(up / np.linalg.norm(up))
+    elif len(axes) == 1:            # one face: its edges give the other two axes
         axes.append(in_plane_edge(faces[0]))
     axes.append(np.cross(axes[0], axes[1]))
     u, _, vt = np.linalg.svd(np.column_stack(axes[:3]))
@@ -267,7 +285,9 @@ def cube_from_faces(colour, faces):
                 side = np.sign(face.normal @ axis)
                 offsets.append(face.centre @ axis - side * CUBE_SIZE / 2)
         if not offsets:             # no face along it: the middle of a face spanning it whole
-            spans = [face.points @ axis for face in faces]
+            spans = [ends(face) @ axis
+                     if face.heights is not None and abs(axis[2]) > 1 - RIGHT_ANGLE
+                     else face.points @ axis for face in faces]
             low, high = min(s.min() for s in spans), max(s.max() for s in spans)
             if high - low < WHOLE * CUBE_SIZE:
                 return None         # partly hidden along this axis: where it ends is unknown
@@ -279,6 +299,16 @@ def cube_from_faces(colour, faces):
         return None                 # a face larger than a cube's: not one cube
     shown = len({tuple(np.round(np.abs(rotation.T @ f.normal))) for f in faces})
     return Seen3d(colour, centre, rotation, shown, sum(len(f.points) for f in faces))
+
+
+def ends(face):
+    """
+    Return the bottom and top of a tower side's piece, at its centre, as two points.
+
+    Projected on the cube's axes like its points are: an axis tilted 0.6 degrees from a face seen
+    near edge-on, taken with plain heights, put a cube 0.38 m out 3.8 mm too high.
+    """
+    return np.array([[*face.centre[:2], z] for z in face.heights])
 
 
 def in_plane_edge(face):

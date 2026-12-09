@@ -28,13 +28,20 @@ OLD_FRAMES = {
 # top cube went unseen.
 # hirow: three yellow and two red cubes along the sides, at 1280 x 960; the far yellow's top
 # edge showed as a face 66 mm long seen edge-on, and the cube was lost.
-LAYOUTS = ['grid9', 'rows', 'towers', 'turned', 'redtower', 'neartowers', 'hirow']
+# tower3 and edgetower: towers by colour in a row at x 0.38, as the robot sorted them, red three
+# and two high. The red tower's side, seen near edge-on, was split where its points bunched, not
+# where its cubes meet; faces of two levels grouped, and a red cube showed between two others.
+LAYOUTS = ['grid9', 'rows', 'towers', 'turned', 'redtower', 'neartowers', 'hirow', 'tower3',
+           'edgetower']
 # Cubes under others that show enough of a side to be found: the middle of the tall tower, and
-# the bottom of two towers by the robot's side.
-SIDE_SHOWN = {'towers': ['blue_1'], 'neartowers': ['red_1', 'blue_2']}
-# How far off in height a cube seen by its side alone may be, m. Of blue_2 in neartowers only a
-# strip of side below blue_1 shows, and its centre came out 7.6 mm high: still level 0.
-SIDE_Z = {'neartowers': 0.008}
+# the bottoms of towers away from the camera's axis. A side seen near edge-on loses its pixels by
+# the edges; known to span a whole cube's height, the bottoms of the far red tower and the green
+# ones are found too.
+SIDE_SHOWN = {'towers': ['blue_1'], 'neartowers': ['red_1', 'blue_2', 'green_2'],
+              'redtower': ['red_1', 'green_2'],
+              'tower3': ['red_1', 'red_2', 'green_1', 'blue_1'],
+              'edgetower': ['red_1', 'green_2', 'blue_2']}
+SIDE_Z = {}
 
 
 def visible(frame):
@@ -76,8 +83,8 @@ def test_every_visible_cube_within_a_millimetre_and_a_half(frame):
     expected = visible(frame)
     assert len(found) == len(expected), [(c.colour, round(c.x, 3), round(c.y, 3)) for c in found]
     for colour, x, y, z, level, true_yaw in expected:
-        cube = min((c for c in found if c.colour == colour),
-                   key=lambda c: math.hypot(c.x - x, c.y - y))
+        cube = min((c for c in found if c.colour == colour),    # in a tower, x and y alike
+                   key=lambda c: math.dist((c.x, c.y, c.z), (x, y, z)))
         assert math.hypot(cube.x - x, cube.y - y) < 0.0015, (colour, x, y)
         # Seen by a strip of its side alone, a cube's height is less sure.
         assert abs(cube.z - z) < (SIDE_Z.get(frame, 0.002) if level_seen_from_side(frame, x, y)

@@ -102,3 +102,14 @@ def test_a_reset_forgets_every_cube_and_names_start_again():
     tracker.reset()
     assert tracker.cubes == {}
     assert set(names(tracker.update([seen('red', 0.6, 0.2)]))) == {'red_1'}
+
+
+def test_a_cube_remembered_inside_cubes_seen_is_forgotten():
+    # A red tower's side, split where its points bunched, gave a red cube 47 mm up between the
+    # two seen; never seen again, it was kept, and the robot found its next cube boxed in by it.
+    tracker = Tracker()
+    ghost = Seen('red', 0.38, -0.153, 0.0473, 0.0, 345, 0)
+    tracker.update([seen('red', 0.38, -0.153), seen('red', 0.38, -0.153, 1), ghost])
+    assert len(tracker.cubes) == 3
+    tracker.update([seen('red', 0.38, -0.153), seen('red', 0.38, -0.153, 1)])
+    assert sorted((round(c.z, 4)) for c in tracker.cubes.values()) == [Z, Z + UP]

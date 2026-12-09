@@ -23,6 +23,7 @@ import math
 
 CUBE_SIZE = 0.05
 SAME_PLACE = 0.02       # m: seen this close to a cube's last pose, it is that cube
+INSIDE = 0.04           # m: centres this close, two cubes would be inside each other (50 mm)
 UNKNOWN = 'unknown'
 
 
@@ -64,14 +65,19 @@ class Tracker:
 
     def _forget_copies(self, shown):
         """
-        Forget a cube not seen now that stands where a cube of its colour is seen: it is that cube.
+        Forget cubes not seen now that stand where a cube is seen.
+
+        One where a cube of its colour is seen is that cube; one that would be inside a cube
+        seen, of any colour, is no cube at all.
 
         A copy once stayed remembered where its cube stood, and MoveIt and the grip planning
-        took it for a second cube beside it.
+        took it for a second cube beside it. A red cube found once 47 mm up in a red tower, 24 and
+        26 mm from the two seen, stayed, and the robot found the next cube boxed in by it.
         """
         for cube in shown:
-            for name in [n for n, c in self.cubes.items() if not c.seen and n != cube.name
-                         and c.colour == cube.colour and distance(c, cube) <= SAME_PLACE]:
+            for name in [n for n, c in self.cubes.items() if not c.seen and n != cube.name and (
+                    c.colour == cube.colour and distance(c, cube) <= SAME_PLACE
+                    or distance(c, cube) < INSIDE)]:
                 del self.cubes[name]
 
     def _match(self, colour, seen):
