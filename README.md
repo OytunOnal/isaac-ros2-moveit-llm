@@ -130,9 +130,9 @@ robot's right. `see` gives only coordinates, and the model works out "the one ne
 ## Pictures
 
 <p align="center">
-  <img src="docs/pictures.jpg" alt="Nine pictures laid in cubes on the table, seen from above: a smiling face, a house, a tree, an arrow, the letter A, a star, a cat, a boat and a heart" width="720">
+  <a href="docs/media/demo.mp4"><img src="docs/media/tree.gif" alt="Asked to draw a Christmas tree, the arm lays fourteen cubes from the rows at the table's sides into a tree, shown at the end from above" width="880"></a>
   <br>
-  <sub>Nine designs from nine requests, one each. The cubes were placed in Isaac directly to look at them before the robot lays one.</sub>
+  <sub>"Draw a Christmas tree". The model designed it and the robot laid it, 14 cubes in 22 minutes, shown here at 68 times speed.</sub>
 </p>
 
 Asked to draw something, the model designs the picture as rows of letters (`R`, `G`, `B`, `Y`, and `.`
