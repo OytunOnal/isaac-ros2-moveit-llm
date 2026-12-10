@@ -21,6 +21,7 @@ The shape comes from the command as given. layout() refuses, with ShapeError, an
 cube named twice, a pyramid of other than 3 or 6 cubes, a picture its cubes do not match and a
 picture drawing.py rejects; plan() refuses a spot already taken.
 """
+from collections import namedtuple
 import math
 from types import SimpleNamespace
 
@@ -44,6 +45,8 @@ STACKS_GAP = 2
 # free; at the far side (x 0.65) the hand reaches beside them only in cramped postures.
 NEAR = {'stacks': (0.38, 0.0)}
 KINDS = ('row', 'tower', 'pyramid', 'sort', 'stacks', 'drawing')    # the kinds layout() builds
+# Where a shape stands: its centre on the table (`at`) and the axis its rows run along.
+Place = namedtuple('Place', 'at along')
 
 
 class ShapeError(ValueError):
@@ -224,69 +227,111 @@ def layout(kind, cubes, at, along='y', height=None, grid=None):
     cubes = list(cubes)
     if len(set(cubes)) != len(cubes):
         raise ShapeError('a cube is named twice')
-    if kind == 'row':
-        return dict(zip(cubes, spots(len(cubes), at, along)))
-    if kind == 'tower':
-        if not cubes:
-            raise ShapeError('a tower needs a cube')
-        return {cubes[0]: tuple(at), **{c: [below_c] for below_c, c in zip(cubes, cubes[1:])}}
-    if kind == 'pyramid':
-        if len(cubes) not in (3, 6):
-            raise ShapeError(f'a pyramid takes 3 or 6 cubes, not {len(cubes)}')
-        width = 2 if len(cubes) == 3 else 3
-        layer = cubes[:width]
-        goals = dict(zip(layer, spots(width, at, along)))
-        rest = cubes[width:]
-        while rest:
-            upper, rest = rest[:len(layer) - 1], rest[len(layer) - 1:]
-            goals.update({c: [a, b] for c, a, b in zip(upper, layer, layer[1:])})
-            layer = upper
-        return goals
-    if kind == 'sort':
-        colours = []
-        for cube in cubes:
-            if colour(cube) not in colours:
-                colours.append(colour(cube))
-        across = 'x' if along == 'y' else 'y'
-        rows = spots(len(colours), at, across, step=ROW_APART)
-        goals = {}
-        for row_at, name in zip(rows, colours):
-            members = [c for c in cubes if colour(c) == name]
-            goals.update(zip(members, spots(len(members), row_at, along)))
-        return goals
-    if kind == 'stacks':
-        if not height:              # none given (the command line's 0): one tower per colour
-            height = max(sum(colour(c) == name for c in cubes) for name in map(colour, cubes))
-        if height < 1:
-            raise ShapeError('stacks need a height of 1 or more: how many cubes a tower holds')
-        towers = []         # (colour, cubes bottom up), colour by colour in first-named order
-        for name in dict.fromkeys(colour(c) for c in cubes):
-            members = [c for c in cubes if colour(c) == name]
-            towers += [(name, members[i:i + height]) for i in range(0, len(members), height)]
-        cells, last = [], None      # a cell per tower, and empty ones between colours
-        for name, _ in towers:
-            if last is not None and name != last:
-                cells += [None] * STACKS_GAP
-            cells.append(name)
-            last = name
-        places = iter(spot for spot, cell in zip(spots(len(cells), at, along), cells) if cell)
-        goals = {}
-        for (_, members), place in zip(towers, places):
-            goals[members[0]] = place
-            goals.update({c: [below_c] for below_c, c in zip(members, members[1:])})
-        return goals
-    if kind == 'drawing':
-        try:
-            cells = drawing.parse(grid or [])
-            cell_order = drawing.order(cells)
-        except drawing.DrawingError as error:
-            raise ShapeError(str(error)) from None
-        if len(cubes) != len(cell_order) or any(
-                colour(cube) != cells[cell] for cube, cell in zip(cubes, cell_order)):
-            raise ShapeError('the cubes do not match the picture: drawing.assign gives them')
-        where = drawing.spots(cells, at)
-        return {cube: where[cell] for cube, cell in zip(cubes, cell_order)}
-    raise ShapeError(f'no shape called {kind}: {", ".join(KINDS)}')
+    place = Place(at, along)
+    goals_of = {
+        'row': lambda: row_goals(cubes, place),
+        'tower': lambda: tower_goals(cubes, at),
+        'pyramid': lambda: pyramid_goals(cubes, place),
+        'sort': lambda: sort_goals(cubes, place),
+        'stacks': lambda: stacks_goals(cubes, place, height),
+        'drawing': lambda: drawing_goals(cubes, at, grid),
+    }
+    if kind not in goals_of:
+        raise ShapeError(f'no shape called {kind}: {", ".join(KINDS)}')
+    return goals_of[kind]()
+
+
+def row_goals(cubes, place):
+    """Return the goals of the cubes side by side."""
+    return dict(zip(cubes, spots(len(cubes), place.at, place.along)))
+
+
+def tower_goals(cubes, at):
+    """Return the goals of the cubes each on the one before, the first at `at`."""
+    if not cubes:
+        raise ShapeError('a tower needs a cube')
+    return {cubes[0]: tuple(at), **{c: [below_c] for below_c, c in zip(cubes, cubes[1:])}}
+
+
+def pyramid_goals(cubes, place):
+    """Return the goals of a row of 3 or 2, then each cube across two below it."""
+    if len(cubes) not in (3, 6):
+        raise ShapeError(f'a pyramid takes 3 or 6 cubes, not {len(cubes)}')
+    width = 2 if len(cubes) == 3 else 3
+    layer = cubes[:width]
+    goals = dict(zip(layer, spots(width, place.at, place.along)))
+    rest = cubes[width:]
+    while rest:
+        upper, rest = rest[:len(layer) - 1], rest[len(layer) - 1:]
+        goals.update({c: [a, b] for c, a, b in zip(upper, layer, layer[1:])})
+        layer = upper
+    return goals
+
+
+def sort_goals(cubes, place):
+    """Return the goals of a row per colour, rows ROW_APART apart."""
+    colours = []
+    for cube in cubes:
+        if colour(cube) not in colours:
+            colours.append(colour(cube))
+    across = 'x' if place.along == 'y' else 'y'
+    rows = spots(len(colours), place.at, across, step=ROW_APART)
+    goals = {}
+    for row_at, name in zip(rows, colours):
+        members = [c for c in cubes if colour(c) == name]
+        goals.update(zip(members, spots(len(members), row_at, place.along)))
+    return goals
+
+
+def stacks_goals(cubes, place, height):
+    """Return the goals of towers per colour, at most `height` cubes each, side by side."""
+    if not height:              # none given (the command line's 0): one tower per colour
+        height = max(sum(colour(c) == name for c in cubes) for name in map(colour, cubes))
+    if height < 1:
+        raise ShapeError('stacks need a height of 1 or more: how many cubes a tower holds')
+    towers = colour_towers(cubes, height)
+    cells = tower_cells(towers)
+    row = spots(len(cells), place.at, place.along)
+    bottoms = iter(spot for spot, cell in zip(row, cells) if cell)
+    goals = {}
+    for (_, members), bottom in zip(towers, bottoms):
+        goals[members[0]] = bottom
+        goals.update({c: [below_c] for below_c, c in zip(members, members[1:])})
+    return goals
+
+
+def colour_towers(cubes, height):
+    """Return (colour, cubes bottom up) per tower, colour by colour in first-named order."""
+    towers = []
+    for name in dict.fromkeys(colour(c) for c in cubes):
+        members = [c for c in cubes if colour(c) == name]
+        towers += [(name, members[i:i + height]) for i in range(0, len(members), height)]
+    return towers
+
+
+def tower_cells(towers):
+    """Return a cell per tower (its colour), with STACKS_GAP empty ones (None) between colours."""
+    cells, last = [], None
+    for name, _ in towers:
+        if last is not None and name != last:
+            cells += [None] * STACKS_GAP
+        cells.append(name)
+        last = name
+    return cells
+
+
+def drawing_goals(cubes, at, grid):
+    """Return the goals of a picture on the table, the cubes in drawing.order()."""
+    try:
+        cells = drawing.parse(grid or [])
+        cell_order = drawing.order(cells)
+    except drawing.DrawingError as error:
+        raise ShapeError(str(error)) from None
+    if len(cubes) != len(cell_order) or any(
+            colour(cube) != cells[cell] for cube, cell in zip(cubes, cell_order)):
+        raise ShapeError('the cubes do not match the picture: drawing.assign gives them')
+    where = drawing.spots(cells, at)
+    return {cube: where[cell] for cube, cell in zip(cubes, cell_order)}
 
 
 def expected(kind, cubes, at, along='y', height=None, grid=None):
