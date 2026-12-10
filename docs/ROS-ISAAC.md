@@ -14,12 +14,14 @@ Isaac physics -> joint states -> controllers -> MoveIt plan -> gripper and cube 
 | Clocks | Isaac runs at 0.3 to 0.8 of real time; ROS ran on the wall clock, so a move ended for ROS while the arm was still on its way. | Every ROS node runs on Isaac's `/clock`. |
 | Controllers | "Done" meant "my trajectory ended", wherever the arm was. | Goal tolerance: every joint within 2 mrad and stopped. |
 | Gravity | Isaac's joint drives sagged under the arm's weight, 1 to 4 mm at the hand. | The arm's links run without gravity, as the real controller cancels it. |
-| Fingers | The asset's mimic joint put a torque on the wrist while squeezing. | Each finger has its own drive. |
+| Fingers | The asset's mimic joint put a torque on the wrist while squeezing. Two free drives then let a held cube slide 12 mm and tip. | Each finger has its own drive, and the right one follows the left one's opening. |
+| Fingertips | Taken as 128 mm from the hand; they are 112 mm. Every grip held a cube by its top edge. | The length from the fingers' collision shapes. |
 | Inertia | Link inertias were about 1/10000 of the real arm's; joint 1 slid after a carry. | PhysX works them out from mass and shape. |
 | Table | It collided through a hull 17 mm above its top, so cubes floated. | It collides with its own triangles. |
 | Camera | Near clip of 1 m, the robot's own lights, glare on top faces. | Near clip fixed; largest patch per colour; top face found by depth. |
 | Zenoh | As a peer, Isaac announced an address WSL cannot reach; 2 of 5 starts got nothing. | Isaac runs as a Zenoh client through the router: 10 of 10. |
 | Scene reset | Setting the scene up again sends the sim clock back to zero, and ros2_control stops publishing joint states. | MoveIt restarts after every scene reset. |
+| Camera renders | Each scene setup made a new render product and kept the old ones; after 36 setups Isaac ran at 0.08 of real time. | The camera's render node is made once and kept. |
 
 The numbers are in [MEASUREMENTS.md](MEASUREMENTS.md). The sections below tell each part in order.
 
@@ -138,6 +140,16 @@ to look at the robot in that state. Getting to 12 / 12 took these fixes, each fo
   target copied to the right before every physics step, and the fingers aim 1 cm inside the cube.
   Copied after the step, the right finger squeezed one step longer on release and pushed the cube
   0.9 mm sideways.
+- **Two free fingers.** With a drive each and one target, nothing kept the fingers equally open. On a
+  cube held by friction to the one below, about half the time the pair settled at 37 and 15 mm: the
+  cube was pushed 12 mm aside, tipped 4 degrees, and the gripper never answered. Contact reports
+  showed nothing else touching the fingers. The real gripper drives both from one motor, so the right
+  finger's target is now the left's plus how much further open the left finger is. Lifting the top
+  cube off a three-high tower by the base failed in 2 of 4 runs before, 0 of 4 after.
+- **Fingertip length.** `FINGERTIP` was 128 mm from the first commit. The fingers' collision shapes
+  end 112.4 mm below the hand, as the URDF's do, so every grip held the cube by its top 19 mm instead
+  of from 15 mm over its bottom. The middle cube of a tower by the base tipped as the fingers closed
+  in 6 of 9 tries; with 112.4 mm, 10 of 10.
 - **Link inertias.** The asset gives its 1 to 3 kg links inertias of about 1e-6 kg m^2, around
   1/10000 of the real arm's. After a carry, joint 1 slid up to 0.23 rad from a target that did not
   change. A recorded carry replayed inside Isaac, with ROS switched off and no cube, did the same, and

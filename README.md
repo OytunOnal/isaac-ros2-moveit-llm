@@ -18,9 +18,9 @@
 </div>
 
 <p align="center">
-  <img src="docs/chat_panel.jpg" alt="Isaac Sim with the Franka arm and twenty cubes on the left, the chat panel on the right with a question and the robot's answer" width="880">
+  <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" alt="The arm sorts seven cubes into a tower per colour, then builds a pyramid from the red ones, while the chat panel shows the commands and progress" width="880"></a>
   <br>
-  <sub>The chat panel docked in Isaac Sim. Asked in Turkish how many cubes of each colour there are, the robot looked and answered.</sub>
+  <sub>"Sort the cubes by colour into towers", then "Now make a pyramid with the red ones". Click for the 60 second video, which also has a Christmas tree.</sub>
 </p>
 
 Type "stack the red cubes" and the arm builds a tower. Ask for a Christmas tree and the model designs
@@ -57,13 +57,14 @@ the next step from game development into robotics simulation.
 | | |
 |---|---|
 | Hand position, ROS against Isaac, 8 poses | within 0.02 mm of the goal |
-| Pick and place with cubes found by the camera, 12 tasks | 12 / 12, each cube within 0.1 to 1.5 mm |
+| Pick and place with cubes found by the camera, 12 tasks | 12 / 12, each cube within 0.1 to 0.6 mm |
 | Commands done, fake table (18 commands, 5 of them in Turkish) | 18 / 18, in each of two runs |
-| Commands done by the robot in Isaac, checked on ground truth | 7 / 7 |
+| Commands done by the robot in Isaac, checked on ground truth | 7 / 7, and the 3 in the video |
 | Pictures named right by a judge that is not told what was asked | 6 / 6 |
 
 The picture numbers are one run per setting: 4 of 6 at medium effort, 5 of 6 once the model could look at its own picture,
-6 of 6 at high effort. A picture laid by the robot from start to finish has not been measured yet.
+6 of 6 at high effort. The Christmas tree in the video is the first picture the robot laid from
+start to finish, and the same judge named it.
 Every number, with the file it comes from, is in [MEASUREMENTS.md](docs/MEASUREMENTS.md).
 
 ## How it works
@@ -99,6 +100,12 @@ flowchart LR
   classDef key fill:#0e2b27,stroke:#3fd6c6,stroke-width:2px,color:#f4f6f9
   class ARM,AGENT,TREE key
 ```
+
+<p align="center">
+  <img src="docs/chat_panel.jpg" alt="Isaac Sim with the Franka arm and twenty cubes on the left, the chat panel on the right with a question and the robot's answer" width="720">
+  <br>
+  <sub>Asked in Turkish how many cubes of each colour there are, the robot looked and answered.</sub>
+</p>
 
 The model has six tools: `see` lists the cubes the camera found, `move` puts one cube on others or
 on a spot, `build` makes a row, tower, pyramid or sort, `draw` lays a picture, `look` returns a
@@ -139,8 +146,8 @@ looks at the camera image, and clears and redraws a picture that does not read a
 
 The robot side runs as it would on a real arm, so most of the work was making ROS and Isaac agree. The
 arm stopped where ROS said it had, but only after the clocks, the controllers' idea of "done", the
-arm's weight, the fingers' mimic joint and the asset's link inertias were each found and fixed. Each
-one came to light by measuring against Isaac's ground truth, not by watching.
+arm's weight, the fingers and the asset's link inertias were each found and fixed. Each one came to
+light by measuring against Isaac's ground truth, not by watching.
 
 The full chain, with the fixes: [Making ROS agree with Isaac](docs/ROS-ISAAC.md).
 
@@ -151,8 +158,8 @@ The full chain, with the fixes: [Making ROS agree with Isaac](docs/ROS-ISAAC.md)
 - **Crowding.** The robot makes room by moving up to three neighbours aside, but it cannot push. A
   cube boxed in on every side is left where it is.
 - **One camera.** A cube under another is listed as unknown until the one on top is moved.
-- **Speed.** Isaac runs at 0.3 to 0.85 of real time on this laptop and each cube takes about a minute,
-  so a 14-cube picture takes a quarter of an hour or more.
+- **Speed.** Isaac runs at 0.3 to 0.85 of real time on this laptop and each cube takes about a minute.
+  The 14-cube tree in the video took 22 minutes.
 - **Stop** waits for the cube in the gripper to be set down.
 - **Few runs.** Most commands ran once or twice. These are counts, not rates.
 
@@ -228,6 +235,9 @@ commands, set `RMW_IMPLEMENTATION=rmw_zenoh_cpp`.
    what makes "6 of 6" mean something.
 5. **A clock that goes back to zero breaks things quietly.** After a scene reset nothing failed
    loudly; the controllers just stopped talking.
+6. **Check the numbers written down as measured.** The fingertips were taken as 128 mm from the hand
+   since the first commit. They are 112 mm, so every grip held a cube by its top edge, and cubes
+   tipped over in the fingers near the robot's base.
 
 ## Credits and licence
 

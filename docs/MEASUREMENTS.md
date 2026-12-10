@@ -23,24 +23,24 @@ what ROS believes with what Isaac measures. Files: `results/kinematics-20261202-
 ## 2. Pick and place, cubes found by the camera
 
 `ros2 launch franka_isaac_moveit pick_place.launch.py tasks:=eval/pick_place.yaml`: twelve chained
-tasks, no language model. **12 / 12** (`results/pick_place-20261204-015111.*`); with positions taken
-straight from Isaac instead of the camera, the same twelve ended within 0.1 to 0.2 mm
-(`results/pick_place-20261203-164819.*`). Each task took 47 to 56 s.
+tasks, no language model. **12 / 12** (`results/pick_place-20261210-144445.*`), each task 47 to
+62 s. The first run, before the finger and fingertip fixes in [ROS-ISAAC.md](ROS-ISAAC.md), was also
+12 / 12 but placed cubes up to 1.5 mm off (`results/pick_place-20261204-015111.*`).
 
 | task | goal | camera off by (mm) | placed off by (mm) |
 |---|---|---|---|
-| m1 | red to (0.35, -0.05) | 0.7 | 0.7 |
-| m2 | blue to (0.60, -0.15) | 0.7 | 0.7 |
-| m3 | green to (0.40, 0.15) | 0.7 | 0.7 |
-| m4 | red to (0.55, 0.10) | 0.4 | 0.2 |
-| m5 | blue to (0.30, -0.20), near the base | 0.6 | 0.6 |
-| m6 | green to (0.65, 0.20), far out | 0.8 | 0.5 |
-| s1 | red on blue | 0.9, 0.9 | 1.5 |
-| s2 | green on red: a tower of three | 1.0, 0.6 | 1.3 |
-| m7 | green to (0.45, 0.25), off the tower | 1.6 | 1.1 |
-| m8 | red to (0.45, -0.15) | 0.6 | 0.1 |
-| m9 | blue to (0.55, 0.05) | 0.9 | 0.7 |
-| s3 | red on green | 0.8, 0.0 | 0.8 |
+| m1 | red to (0.35, -0.05) | 0.0 | 0.1 |
+| m2 | blue to (0.60, -0.15) | 0.2 | 0.1 |
+| m3 | green to (0.40, 0.15) | 0.0 | 0.1 |
+| m4 | red to (0.55, 0.10) | 0.0 | 0.1 |
+| m5 | blue to (0.30, -0.20), near the base | 0.0 | 0.1 |
+| m6 | green to (0.65, 0.20), far out | 0.0 | 0.1 |
+| s1 | red on blue | 0.2, 0.0 | 0.3 |
+| s2 | green on red: a tower of three | 0.0, 0.0 | 0.1 |
+| m7 | green to (0.45, 0.25), off the tower | 0.0 | 0.6 |
+| m8 | red to (0.45, -0.15) | 0.0 | 0.1 |
+| m9 | blue to (0.55, 0.05) | 0.0 | 0.1 |
+| s3 | red on green | 0.0, 0.0 | 0.1 |
 
 ## 3. Commands, on a fake table
 
@@ -98,6 +98,15 @@ scene has changed since (every cube within reach) and the limit is 30; d1 has no
 to the end. Later entries in the file for n13 are checks of the start-up while it was being
 fixed, run on the wrong scene, and do not count.
 
+The video's three commands were typed into the chat panel, one after the other on the same table
+for the first two, and checked the same way (`results/video-20261210.md`):
+
+| command | done | minutes |
+|---|---|---|
+| Sort the cubes by colour into towers. | yes | 8 |
+| Now make a pyramid with the red ones. | yes | 4 |
+| Draw a Christmas tree. | yes, named a tree by the judge in section 5 | 22 |
+
 ## 5. Pictures
 
 Asked to draw, the model designs the picture as rows of letters. A second request, which is not
@@ -126,7 +135,6 @@ One run each, so these show a direction, not a rate.
 
 ## Not measured yet
 
-- A picture laid by the robot with `draw`, from start to finish.
-- Follow-up commands in the chat panel ("now move it back"): covered by unit tests with a scripted
-  model, not by a live run.
+- Follow-up commands in the chat panel ("now move it back"): one live run, the pyramid in section 4;
+  otherwise unit tests with a scripted model.
 - Repeated runs of the same command with the robot, for a success rate rather than a count.
