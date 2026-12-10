@@ -1,8 +1,10 @@
 """Carrying and putting down: clear of the other cubes, whatever the hand holds and since when."""
 from types import SimpleNamespace
 
-from franka_isaac_moveit.pick_place import (APPROACH, CUBE_SIZE, FINGERTIP, Moves, Pose,
-                                            TABLE_TOP, TIP_CLEARANCE)
+from franka_isaac_moveit.arm import TABLE_TOP
+from franka_isaac_moveit.measures import APPROACH, CUBE_SIZE, FINGERTIP, TIP_CLEARANCE
+from franka_isaac_moveit.moves import Moves
+from franka_isaac_moveit.truth import Pose
 import pytest
 
 ON_TABLE = 0.0236       # metres: a cube's centre on the table

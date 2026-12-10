@@ -3,7 +3,7 @@ The language model's tools carried out by the robot: what the user asks, done in
 
 RobotTable answers see, move and build (agent.py) with the camera and the behaviour tree: see
 looks with the arm out of the way and lists the robot's world model; move runs one pick-and-place
-task; build plans and builds a shape (pick_place.build_shape). What goes back to the model is
+task; build plans and builds a shape (shape_build.build_shape). What goes back to the model is
 the robot's own knowledge: done, or why its tree failed. Isaac's truth only goes into the record,
 results/agent_robot-<time>.jsonl, every task's steps with it.
 
@@ -30,8 +30,10 @@ from cv_bridge import CvBridge
 from franka_isaac_moveit import agent
 from franka_isaac_moveit.agent_eval import check
 from franka_isaac_moveit.arm import Arm, TABLE_TOP
-from franka_isaac_moveit.pick_place import (build_shape, CAMERA_FRAME, CUBE_SIZE, now_of,
-                                            PickPlace, Task)
+from franka_isaac_moveit.measures import CUBE_SIZE
+from franka_isaac_moveit.pick_place import CAMERA_FRAME, PickPlace
+from franka_isaac_moveit.shape_build import build_shape, now_of
+from franka_isaac_moveit.task import Task
 from franka_isaac_moveit.tilted import FLAT_DEG, tilt_deg
 from franka_isaac_moveit.truth import Truth
 from moveit.planning import MoveItPy

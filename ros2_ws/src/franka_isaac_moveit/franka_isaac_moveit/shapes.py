@@ -52,7 +52,7 @@ class ShapeError(ValueError):
 
 def plan(kind, cubes, at, along='y', cubes_now=None, label='shape', height=None, grid=None):
     """
-    Return the tasks that build the shape, in order, as dicts for pick_place.Task.
+    Return the tasks that build the shape, in order, as dicts for task.Task.
 
     `cubes_now` maps every cube the robot knows to where it is now: (x, y) on the table or
     (x, y, level), level 0 on the table. A spot is taken by a cube there at its level or above
