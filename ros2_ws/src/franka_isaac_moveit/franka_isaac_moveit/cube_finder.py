@@ -9,11 +9,17 @@ turned about z only, a tilted one with its full rotation.
 On a message on /look_request, the first frame rendered after it is looked at: the cubes found
 get names from cube_tracker.Tracker (red_1, red_2... kept as cubes move) and go on /cube_poses,
 relative to panda_link0, in the same form as Isaac's ground truth, so pick_place can take cube
-positions from either. Only then: pick_place asks once the arm is out of the camera's view, as a
-frame with the arm in it hid cubes and mixed up their names. A cube out of sight is not published,
-and readers keep its last pose; cubes known to be under a cube seen come out as unknown_1... The
-robot reports each cube it put down on /cube_moved, so the tracker looks for it there. A message
-on /reset_tracker makes it forget every cube, for a scene set up anew.
+positions from either. pick_place asks only once the arm is out of the camera's view: the arm
+hides cubes, and a frame with it in would give them wrong names. A cube out of sight is not
+published, and readers keep its last pose; cubes known to be under a cube seen come out as
+unknown_1... The robot reports each cube it put down on /cube_moved, so the tracker looks for it
+there. A message on /reset_tracker makes it forget every cube, for a scene set up anew.
+
+It reads /camera/rgb, /camera/depth, /camera/camera_info, the overhead_camera pose on
+/isaac_truth_tf (the first one only), /look_request, /cube_moved and /reset_tracker. It ignores
+a frame with no look asked for, one received within FRESH_AFTER_S of the request, one not at
+LOOK_SIZE, an image whose pair of the same stamp never comes, and every frame until the camera's
+pose and intrinsics are known. A camera_info of another size than the images is scaled to them.
 
     ros2 run franka_isaac_moveit cube_finder
 """
@@ -26,12 +32,12 @@ import numpy as np
 
 CUBE_SIZE = 0.05            # m, as in isaac/setup_scene.py
 TABLE_TOP = -0.0014         # m in panda_link0, as in arm.py
-FLAT_DEG = 3                # a cube tilted less than this lies flat, turned only about z
+FLAT_DEG = 3                # deg: a cube tilted less than this lies flat, turned only about z
 # s after a look request: frames received sooner may have been rendered before the arm had left.
 FRESH_AFTER_S = 0.5
 FRAMES_KEPT = 4             # recent images of each kind kept to pair colour with depth
-# The camera's size for a look, and between looks (isaac/setup_scene.py listen_camera_size): at
-# 1280 x 960 every frame the simulation ran at 0.27 of real time, 0.46 at 640 x 480 or less.
+# The camera's size for a look, and between looks (isaac/setup_scene.py listen_camera_size):
+# rendering every frame at 1280 x 960 runs the simulation at 0.27 of real time, 0.46 at 640 x 480.
 LOOK_SIZE, IDLE_SIZE = (1280, 960), (64, 48)
 
 
@@ -64,8 +70,8 @@ def scaled_intrinsics(k, info_size, image_size):
     Return the intrinsics `k`, given for images of `info_size` (w, h), for images of `image_size`.
 
     The same lens at another resolution: focal lengths and centre scale with the pixels. Isaac's
-    camera_info kept the first resolution of a running session (640 x 480) after the camera's
-    images went to 1280 x 960; taken as they came, every point fell wrong and no cube was found.
+    camera_info keeps the first resolution of a running session after the images change size;
+    unscaled, every point falls wrong and no cube is found.
     """
     sx, sy = image_size[0] / info_size[0], image_size[1] / info_size[1]
     return np.diag([sx, sy, 1.0]) @ np.asarray(k, float)
@@ -75,9 +81,8 @@ def once_each(found):
     """
     Keep one of any two cubes of a colour found closer than half a cube: they are one cube.
 
-    Two cubes cannot be that close. Once a cube was named twice in the same spot (how it was
-    found twice is not known: the frame was not kept), and the copy, remembered at that spot,
-    left the fingers no way to grip the cube. The one found from more pixels is kept.
+    Two cubes cannot be that close. A copy would be remembered beside its cube and leave the
+    fingers no way to grip it. The one found from more pixels is kept.
     """
     kept = []
     for cube in sorted(found, key=lambda c: -c.pixels):
@@ -136,8 +141,7 @@ def main():
         """
         Pair a frame's colour and depth images by their stamp, whichever comes first.
 
-        Taking the latest depth image when a colour one came worked while depth came first;
-        after a restart of Isaac colour came first in every frame, and no frame was ever seen.
+        Isaac sends the two in either order, so neither kind can wait on the latest of the other.
         """
         stamp = (msg.header.stamp.sec, msg.header.stamp.nanosec)
         frames[kind][stamp] = msg
@@ -191,7 +195,7 @@ def main():
         set_size(LOOK_SIZE)
 
     node.create_subscription(Empty, 'look_request', on_look_request, 10)
-    # Said again every few seconds between looks: one said at start went before Isaac listened.
+    # Said again every few seconds between looks: Isaac may start listening after this node.
     node.create_timer(3.0, lambda: state.get('asked') is None and set_size(IDLE_SIZE))
     # A new scene (setup_scene.py run again) without restarting MoveIt: forget the cubes.
     node.create_subscription(Empty, 'reset_tracker', lambda m: tracker.reset(), 10)

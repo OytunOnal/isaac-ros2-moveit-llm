@@ -1,39 +1,47 @@
 """
 Prepare the Isaac Sim scene for MoveIt and for measuring it.
 
-Run through the python_server after loading the Franka MoveIt sample (ROS2 > MoveIt > Franka MoveIt),
-which creates /Franka on a low table and /ActionGraph. Safe to run again; it puts the cubes back:
+Run through the python_server after loading the Franka MoveIt sample
+(ROS2 > MoveIt > Franka MoveIt), which creates /Franka on a low table and /ActionGraph. Safe to
+run again; it puts the cubes back:
 
     python isaacsim_send.py --file isaac/setup_scene.py
-    python isaacsim_send.py --file isaac/setup_scene.py --arg fit_table=no   (leave the table as loaded)
+    python isaacsim_send.py --file isaac/setup_scene.py --arg fit_table=no   (table as loaded)
     python isaacsim_send.py --file isaac/setup_scene.py --arg layout=grid9   (see LAYOUTS)
-    python isaacsim_send.py --file isaac/setup_scene.py --arg layout=drop --arg seed=3   (see dropped)
+    python isaacsim_send.py --file isaac/setup_scene.py --arg layout=drop --arg seed=3
+        (see dropped)
     python isaacsim_send.py --file isaac/setup_scene.py --arg cubes_json=C:/path/cubes.json
         (cubes where a JSON file puts them: name -> [colour, x, y, level]; e.g. a picture to see
          before the robot lays it)
 
+Boundary: it reads the --arg values fit_table, layout, seed and cubes_json. fit_table=no is the
+only value that changes anything; cubes_json wins over layout; a layout name not in LAYOUTS (or
+"drop"), or a colour not in COLOURS, stops the run with a KeyError. The JSON's values are taken
+as given, unchecked for reach or overlap.
+
 It does nine things:
-  1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's joint
-     drives do not, and the shoulder and elbow sagged 1-5 mrad, leaving the hand 1-4 mm from the goal.
-     Gravity stays on for everything else in the scene.
-  2. Cubes on the table in front of the robot, with real physics: the gripper holds them by friction.
-  3. Ground truth. The true poses of the hand, the fingers and the cubes relative to panda_link0 (the
-     frame MoveIt plans in) go on /isaac_truth_tf, a topic of their own, so what ROS believes can be
-     compared with what is.
+  1. Gravity compensation. The real Franka's controller cancels the arm's own weight; Isaac's
+     joint drives do not, and without this the shoulder and elbow sag 1-5 mrad, leaving the hand
+     1-4 mm from the goal. Gravity stays on for everything else in the scene.
+  2. Cubes on the table in front of the robot, with real physics: the gripper holds them by
+     friction.
+  3. Ground truth. The true poses of the hand, the fingers and the cubes relative to panda_link0
+     (the frame MoveIt plans in) go on /isaac_truth_tf, a topic of their own, so what ROS believes
+     can be compared with what is.
   4. Finger commands from /isaac_gripper_commands, a topic of their own (see the URDF xacro).
-  5. Fingers driven one by one. The asset ties the right finger to the left with a PhysX mimic
-     joint. Squeezing a cube, that hard constraint bent the wrist: joint 5 settled 18 mrad off at the
-     fingers' 7.2 N, 5 mrad at 2 N (measured), enough to abort every move with a cube in hand. Made
-     compliant (30 Hz) it bent nothing, but let the left finger push the cube 15 mm off centre; at
-     200 Hz the wrist error came back. So the right finger gets a drive like the left one, and every
-     physics step sets its target from the left finger's (see mirror_finger_targets). ROS still
-     commands panda_finger_joint1.
-  6. The arm back at "ready" with the fingers open (see put_arm_at_ready). Start MoveIt after this.
+  5. Fingers driven one by one. The asset's PhysX mimic joint, a hard constraint between the
+     fingers, bends the wrist when they squeeze a cube (joint 5 off by 18 mrad at 7.2 N), enough
+     to abort every move with a cube in hand; a compliant mimic lets the left finger push the cube
+     off centre. So the right finger gets a drive like the left one, and every physics step sets
+     its target from the left finger's (see mirror_finger_targets). ROS commands
+     panda_finger_joint1 only.
+  6. The arm at "ready" with the fingers open (see put_arm_at_ready). Start MoveIt after this.
   7. The table's true shape for collisions (see fit_table_collider).
   8. Link inertias PhysX works out from each link's mass and shape (see fit_link_inertia).
-  9. A camera above the table looking straight down, its colour and depth images on /camera/rgb and
-     /camera/depth with /camera/camera_info. Its pose goes on /isaac_truth_tf as overhead_camera,
-     as a calibrated camera's would be known; the cubes' poses are for judging only.
+  9. A camera above the table looking straight down, its colour and depth images on /camera/rgb
+     and /camera/depth with /camera/camera_info. Its pose goes on /isaac_truth_tf as
+     overhead_camera, as a calibrated camera's would be known; the cubes' poses are for judging
+     only.
 """
 import builtins
 import random
@@ -46,22 +54,23 @@ import omni.usd
 from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics, UsdShade
 import usdrt
 
-ROBOT = '/Franka'
-GRAPH = '/ActionGraph'
-CUBES = '/World/Cubes'
-TABLE = '/background/table_low_327'
-TRUTH_TOPIC = 'isaac_truth_tf'
-GRIPPER_TOPIC = 'isaac_gripper_commands'
+ROBOT = '/Franka'                           # the robot prim the MoveIt sample creates
+GRAPH = '/ActionGraph'                      # the sample's graph, which holds the ROS nodes
+CUBES = '/World/Cubes'                      # one parent, so a rerun removes every cube at once
+TABLE = '/background/table_low_327'         # the sample's table under the robot
+TRUTH_TOPIC = 'isaac_truth_tf'              # apart from /tf, so ROS never takes truth as belief
+GRIPPER_TOPIC = 'isaac_gripper_commands'    # the topic config/panda_isaac.urdf.xacro sends on
+# The links whose true poses judge a grasp: the wrist, the hand and both fingers.
 ARM_LINKS = ['panda_link7', 'panda_hand', 'panda_leftfinger', 'panda_rightfinger']
 CUBE_SIZE = 0.05     # m; the Franka gripper opens to 0.08
 CUBE_MASS = 0.1      # kg, a small wooden block
-# m from a cube within which PhysX makes contacts with it (a pair: the two offsets added). Left
-# to PhysX, a cube lowered 1 mm beside another got an impulse on its bottom edge from the other's
-# top edge while 0.18 to 0.81 mm apart, turned 40 degrees between the fingers and fell 33 mm off:
-# contacts within the offset are solved ahead, as if the gap would close in the step. Two cubes'
-# 0.3 mm make 0.6 mm, less than the 1 mm a picture leaves between them.
+# m from a cube within which PhysX makes contacts with it (a pair: the two offsets added).
+# Contacts within the offset are solved ahead, as if the gap would close in the step; PhysX's
+# default lets a cube lowered 1 mm beside another catch the other's top edge and turn between the
+# fingers. Two cubes' 0.3 mm make 0.6 mm, less than the 1 mm a picture leaves between them.
 CUBE_CONTACT_OFFSET = 0.0003
-FRICTION = 1.0       # rubber-like fingertips on wood; combined with "max", so the cube's value wins
+FRICTION = 1.0       # rubber-like fingertips on wood; "max" combine, so the cube's value wins
+# RGB 0-1; far apart in hue, so the overhead camera tells them apart.
 COLOURS = {'red': (0.85, 0.15, 0.12), 'blue': (0.15, 0.3, 0.85), 'green': (0.15, 0.7, 0.25),
            'yellow': (0.9, 0.78, 0.1)}
 GAP = 0.002          # m between cubes set side by side: they touch with placing errors of ~1.5 mm
@@ -72,10 +81,10 @@ def _row(colour, x, y, count, step=CUBE_SIZE + GAP):
     return {f'{colour}_{i + 1}': (colour, x + i * step, y, 0) for i in range(count)}
 
 
-# Starting layouts: name -> (colour, x, y, level[, yaw[, tilt about x, tilt about y]]), x and y in
-# panda_link0, level 0 on the table and n on n cubes, angles in degrees. A level that is not a whole
-# number drops the cube from that height: it lands where physics puts it. All lie 0.3-0.7 m in
-# front of the base, in reach and in the camera's view.
+# Starting layouts: name -> (colour, x, y, level[, yaw[, tilt about x, tilt about y]]), x and y
+# in panda_link0, level 0 on the table and n on n cubes, angles in degrees. A level that is not a
+# whole number drops the cube from that height: it lands where physics puts it. All lie 0.3-0.7 m
+# in front of the base, in reach and in the camera's view.
 LAYOUTS = {
     # The three cubes of eval/pick_place.yaml.
     'classic': {'red_1': ('red', 0.45, -0.15, 0), 'blue_1': ('blue', 0.55, 0.05, 0),
@@ -101,9 +110,9 @@ LAYOUTS = {
                        [(x, y) for x in (0.35, 0.50, 0.65) for y in (-0.20, 0.0, 0.20)])}.items(),
                    (12, 37, 5, 44, 23, 30, 18, 41, 8))},
     # Seven cubes dropped into the bin (BINS) from staggered heights and tilted (fixed angles:
-    # the same drop each time); two on the table. Dropped onto the open table, piled cubes slid
-    # off and all came to rest flat. In a bin 16 x 12 cm inside the open fingers (137 mm across)
-    # could not reach a cube by a wall; in this one, 24 x 20 cm, three still rest tilted.
+    # the same drop each time); two on the table. The bin keeps the pile from sliding apart and
+    # lying flat: three cubes rest tilted. 24 x 20 cm inside leaves the open fingers (137 mm
+    # across) room to reach a cube by a wall.
     'bin': {'red_1': ('red', 0.455, -0.045, 0.3, 20, 30, 10),
             'blue_1': ('blue', 0.50, -0.04, 1.4, 60, 25, 40),
             'green_1': ('green', 0.545, -0.005, 2.5, 5, 40, 35),
@@ -123,7 +132,7 @@ LAYOUTS = {
     # Twenty cubes, five of each colour, along the two sides at y +-0.25: seven on the table each
     # side, three of them with a cube on top, the middle left free for a picture (drawing.py: 6
     # rows by 7 columns, out to y +-0.18; the open fingers at a picture's edge clear these
-    # cubes). A row across the user's end, at x 0.75, was out of the arm's reach.
+    # cubes). No row across the user's end: x 0.75 is out of the arm's reach.
     'palette': {f'{colour}_{n}': (colour, x, y, level) for (colour, n), (x, y, level) in zip(
         [(colour, n) for n in range(1, 6) for colour in ('red', 'blue', 'green', 'yellow')],
         [(0.34 + i * 0.0567, side * 0.25, 0) for side in (-1, 1) for i in range(7)]
@@ -141,16 +150,17 @@ LAYOUTS = {
                'green_3': ('green', 0.65, 0.25, 0)},
 }
 DROP_HEIGHT = 0.005  # m above the table, so a cube settles onto it instead of starting inside it
+# The finger joints' names in the asset; ROS commands LEFT, and RIGHT follows it.
 LEFT, RIGHT = 'panda_finger_joint1', 'panda_finger_joint2'
 READY = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]   # the SRDF's "ready" posture, rad
 FINGERS_OPEN = 0.04  # m per finger
-PHYSICS_READY_FRAMES = 60
-SETTLE_FRAMES = 5
-CAMERA = '/World/overhead_camera'
+PHYSICS_READY_FRAMES = 60   # frames to wait for the arm's physics view before Stop and Play
+SETTLE_FRAMES = 5           # frames for Stop to put the bodies back, and for edits to settle
+CAMERA = '/World/overhead_camera'   # its last name is the frame id on the camera topics
 CAMERA_AT = (0.50, 0.05, 1.0)   # m in panda_link0: above the cubes' area, 1 m over the table
-# About 0.8 mm a pixel on the table; a cube is some 60 pixels wide. At 640 x 480 (1.6 mm a
-# pixel) a cube 1 mm from another, the gap under a pixel, was seen 1.1 to 1.3 mm off, against
-# 0.0 to 0.1 mm alone: more than a picture's 1 mm gap.
+# Pixels; about 0.8 mm a pixel on the table, so a cube is some 60 pixels wide. At 1.6 mm a pixel
+# (640 x 480) a 1 mm gap to a neighbour falls under a pixel and a cube is seen 1.1 to 1.3 mm off,
+# more than a picture's 1 mm gap.
 CAMERA_IMAGE = (1280, 960)
 CAMERA_FOCAL_MM = 18.0          # with the default 20.955 mm aperture, 60 degrees across
 
@@ -166,9 +176,9 @@ def fit_table_collider(stage):
     """
     Collide with the table's own triangles instead of an approximation of them.
 
-    The sample scene gives the table a convex decomposition, which stood about 5 mm above its
-    visible top: cubes rested at 15.3 mm above panda_link0 while the table's top is at 10.4 mm,
-    and looked as if they floated. The table never moves, so PhysX can use its triangle mesh.
+    The sample scene's convex decomposition stands about 5 mm above the visible top (cubes rest
+    at 15.3 mm above panda_link0, the top is at 10.4 mm), so cubes look as if they float. The
+    table never moves, so PhysX can use its triangle mesh.
     """
     table = stage.GetPrimAtPath(TABLE)
     meshes = [p for p in Usd.PrimRange(table) if p.HasAPI(UsdPhysics.MeshCollisionAPI)]
@@ -182,9 +192,8 @@ def fit_link_inertia(stage):
     Let PhysX work out each arm link's inertia from its mass and collision shape.
 
     The asset authors inertias of about 1e-6 kg m^2 for links of 1-3 kg, around 1/10000 of the
-    real arm's. With them, moving joints 2 and 3 together (as a carry did) pushed joint 1 away
-    from a constant target: 226 mrad after the move, still growing, with ROS switched off and no
-    cube in hand (replayed step by step in Isaac). With computed inertias it stayed within 1 mrad.
+    real arm's. With them, moving joints 2 and 3 together pushes joint 1 off a constant target
+    by 226 mrad and growing; with computed inertias it stays within 1 mrad.
     """
     links = [p for p in stage.Traverse()
              if str(p.GetPath()).startswith(f'{ROBOT}/') and p.HasAPI(UsdPhysics.RigidBodyAPI)
@@ -195,7 +204,7 @@ def fit_link_inertia(stage):
 
 
 def drive_fingers_one_by_one(stage):
-    """Replace the right finger's mimic joint with a drive like the left finger's (see 5. above)."""
+    """Replace the right finger's mimic joint with a drive like the left's (see 5. above)."""
     left = next(p for p in stage.Traverse() if p.GetName() == LEFT)
     right = next(p for p in stage.Traverse() if p.GetName() == RIGHT)
     right.RemoveAPI(PhysxSchema.PhysxMimicJointAPI, 'rotX')
@@ -209,16 +218,15 @@ def mirror_finger_targets():
     Before every physics step, give the right finger the left finger's target, less their gap.
 
     The real gripper drives both fingers from one motor: they are always equally open. Two drives
-    with one target are not: squeezing a cube that friction held to the one below, the pair
-    settled with one finger 37 mm out and the other 15 mm, the cube pushed 12 mm aside and tipped
-    4 degrees, about half the time on a tower by the robot's base. The right finger's target is
-    the left's plus how much further open the left finger is, so it follows the left finger's
-    opening: centred, that is the left's target and the squeeze is unchanged; off centre, it
-    backs off and the left finger pushes the cube back. Forces stay the drives' own (7.2 N at
-    most): no hard coupling to bend the wrist.
+    with one target are not: squeezing a cube that friction holds to the one below, they can
+    settle off centre (one finger 37 mm out, the other 15 mm) and push the cube aside. The right
+    finger's target is the left's plus how much further open the left finger is, so it follows
+    the left finger's opening: centred, that is the left's target and the squeeze is unchanged;
+    off centre, it backs off and the left finger pushes the cube back. Forces stay the drives'
+    own (7.2 N at most): no hard coupling to bend the wrist.
 
-    Copied after the step, the right finger got a new target one step late: on release it still
-    squeezed for that step while the left finger opened, and pushed the cube 0.9 mm sideways.
+    It runs before the step: set after it, the right finger's target lags a step, and on release
+    it squeezes for that step while the left finger opens, pushing the cube 0.9 mm sideways.
     """
     from isaacsim.core.experimental.prims import Articulation
     state = {}
@@ -243,11 +251,11 @@ async def put_arm_at_ready():
     """
     Start the arm at "ready" with the fingers open, positions and targets both.
 
-    Stopping the simulation does not move the arm back: it stayed wherever the last task left it.
-    Until its controllers are active, ros2_control commands the arm to its initial positions
-    ("ready"), so MoveIt starting up swung it there at over 1 rad/s, and the fingers flew past
-    their 0.04 m limit; the gripper controller saw 0.051 m, took it for a hardware fault and shut
-    itself down. Started at ready, there is nothing to swing.
+    Stopping the simulation leaves the arm wherever the last task left it. Until its controllers
+    are active, ros2_control commands the arm to its initial positions ("ready"), so MoveIt
+    starting up would swing it there at over 1 rad/s and fling the fingers past their 0.04 m
+    limit, which the gripper controller takes for a hardware fault and shuts itself down.
+    Started at ready, there is nothing to swing.
     """
     from isaacsim.core.experimental.prims import Articulation
     arm = await arm_physics(Articulation)
@@ -265,9 +273,9 @@ async def arm_physics(Articulation):
     """
     Return the arm's physics view once Isaac has made one, playing it again if it did not.
 
-    Since the camera came, Play right after the scene edits at times left Isaac without physics
-    views (SimulationManager had none, frames later), and the setup stopped half way. Edits now
-    settle for a few frames first; if the views still do not come, Stop and Play makes them.
+    Play right after the scene edits at times leaves Isaac without physics views, even frames
+    later. The edits settle for a few frames before Play; if the views still do not come, Stop
+    and Play makes them.
     """
     app = omni.kit.app.get_app()
     for attempt in range(2):
@@ -283,7 +291,7 @@ async def arm_physics(Articulation):
 
 
 def base_to_world(stage):
-    """panda_link0 -> world. The robot stands on the table, turned 90 degrees in the sample scene."""
+    """panda_link0 -> world. The sample scene's robot stands on the table, turned 90 degrees."""
     base = UsdGeom.Xformable(stage.GetPrimAtPath(f'{ROBOT}/panda_link0'))
     return base.ComputeLocalToWorldTransform(0)
 
@@ -304,8 +312,8 @@ def dropped(seed, at=(0.50, 0.0), spread=0.08):
 
     Each starts up to `spread` off the spot, higher than the one before, turned and tilted at
     random, and falls onto the table and the cubes already there; where they come to rest is up
-    to the physics. The same `seed` drops them the same way. Spread 3 cm, they piled into
-    clusters of cubes 50 to 80 mm apart, each boxing the others in for the fingers.
+    to the physics. The same `seed` drops them the same way. At a 3 cm spread they pile into
+    clusters where each cube boxes the others in for the fingers.
     """
     rng = random.Random(seed)
     names = [f'{colour}_{n}' for n in (1, 2, 3) for colour in ('red', 'green', 'blue')]
@@ -327,7 +335,7 @@ def place_cubes(stage, layout):
         cube = UsdGeom.Cube.Define(stage, f'{CUBES}/{name}')
         cube.GetSizeAttr().Set(CUBE_SIZE)
         cube.GetDisplayColorAttr().Set([Gf.Vec3f(*COLOURS[colour])])
-        z = (level + 0.5) * CUBE_SIZE + (level + 1) * DROP_HEIGHT     # each settles on the one below
+        z = (level + 0.5) * CUBE_SIZE + (level + 1) * DROP_HEIGHT     # settles on the one below
         cube.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(x, y, z)))
         rotation = (Gf.Rotation(Gf.Vec3d(1, 0, 0), tilt_x) * Gf.Rotation(Gf.Vec3d(0, 1, 0), tilt_y)
                     * Gf.Rotation(Gf.Vec3d(0, 0, 1), yaw))
@@ -347,7 +355,7 @@ def place_cubes(stage, layout):
 # A shallow open bin on the table, for layouts that use one: centre x, y in panda_link0, inner
 # length (x) and width (y), wall height and thickness, m. Static: the walls do not move.
 BINS = {'bin': (0.50, -0.02, 0.24, 0.20, 0.05, 0.01)}
-BIN = '/World/bin'
+BIN = '/World/bin'   # its own prim, so a layout without a bin removes it
 
 
 def add_bin(stage, bin_size):
@@ -376,30 +384,27 @@ def add_bin(stage, bin_size):
 
 
 def add_camera(stage):
-    """A camera at CAMERA_AT looking straight down; image right is +x, image up +y of panda_link0."""
+    """A camera at CAMERA_AT looking straight down; image right, up are panda_link0's +x, +y."""
     to_world = base_to_world(stage)
     camera = UsdGeom.Camera.Define(stage, CAMERA)
     width, height = CAMERA_IMAGE
     camera.GetFocalLengthAttr().Set(CAMERA_FOCAL_MM)
-    # USD's default near clip is 1 stage unit, here 1 m: nothing closer than the table was drawn,
-    # and the cubes showed only as their shadows.
+    # USD's default near clip is 1 stage unit, here 1 m, which would hide the cubes.
     camera.GetClippingRangeAttr().Set(Gf.Vec2f(0.01, 100.0))
     camera.GetVerticalApertureAttr().Set(camera.GetHorizontalApertureAttr().Get() * height / width)
     place = UsdGeom.Xformable(camera)
     place.ClearXformOpOrder()
     place.AddTranslateOp().Set(to_world.Transform(Gf.Vec3d(*CAMERA_AT)))
-    place.AddOrientOp().Set(Gf.Quatf(to_world.ExtractRotationQuat()))   # a USD camera looks down -z
+    place.AddOrientOp().Set(Gf.Quatf(to_world.ExtractRotationQuat()))   # USD cameras look down -z
 
 
 def publish_camera():
     """
     Render the camera and publish colour, depth (m, along the view axis) and its intrinsics.
 
-    Made once and kept: rebuilt on every run, each new CameraRender node made a new render
-    product and the old ones stayed, all rendered every frame; 36 of them held the simulation at
-    0.084 of real time. Deleting the old products' prims did not help: the renderer kept them
-    cached, reported them invalid every frame, and Isaac crashed. On a later run only the size is
-    set again.
+    Made once and kept: each new CameraRender node makes a render product that outlives the node
+    and is rendered every frame, and deleting a product's prim leaves the renderer holding an
+    invalid one. A later run only sets the size.
     """
     if og.get_node_by_path(f'{GRAPH}/CameraRender') is not None:
         for name, value in (('width', CAMERA_IMAGE[0]), ('height', CAMERA_IMAGE[1])):
@@ -432,10 +437,10 @@ def listen_camera_size():
     """
     Let ROS set the camera's resolution, on camera/size ('1280x960').
 
-    The camera is needed only when the robot looks, and rendered at 1280 x 960 every frame it
-    kept the simulation at 0.27 of real time against 0.46 at 640 x 480 or less (viewport off).
-    cube_finder asks for the full size for a look and a small one after it. Taken in once a frame
-    on Kit's own loop, as isaac/chat_panel.py does.
+    The camera is needed only when the robot looks, and rendering 1280 x 960 every frame holds
+    the simulation at 0.27 of real time against 0.46 at 640 x 480 or less (viewport off), so
+    cube_finder asks for the full size for a look and a small one after it. Messages are taken
+    in once a frame on Kit's own loop, as isaac/chat_panel.py does.
     """
     import asyncio
     import omni.kit.app
@@ -467,7 +472,7 @@ def listen_camera_size():
 
 
 def rebuild_nodes(nodes, connections, values):
-    """(Re)create graph nodes in /ActionGraph: nodes is [(name, type)]; paths are relative to it."""
+    """(Re)create graph nodes in /ActionGraph: nodes is [(name, type)]; paths relative to it."""
     existing = [name for name, _ in nodes if og.get_node_by_path(f'{GRAPH}/{name}') is not None]
     if existing:
         og.Controller.edit(GRAPH, {og.Controller.Keys.DELETE_NODES: existing})
@@ -508,8 +513,8 @@ stage = omni.usd.get_context().get_stage()
 # views that the graph's articulation controllers use ("simulationView was invalidated").
 timeline = omni.timeline.get_timeline_interface()
 timeline.stop()
-# Stop puts the bodies back where the last Play found them a frame later, so editing at once had
-# the new layout's cubes overwritten by the old ones, which have the same names.
+# Stop puts the bodies back where the last Play found them a frame later; edits before that get
+# the new layout's cubes overwritten by the old ones of the same names.
 for _ in range(SETTLE_FRAMES):
     await omni.kit.app.get_app().next_update_async()
 count = compensate_gravity(stage)

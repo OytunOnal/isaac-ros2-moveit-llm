@@ -8,14 +8,15 @@ from franka_isaac_moveit.pose6d import find_cubes_3d, quaternion
 import numpy as np
 import pytest
 
-DATA = pathlib.Path(__file__).parent / 'data'
+DATA = pathlib.Path(__file__).parent / 'data'      # saved frames and Isaac's true poses
+# The overhead camera's pinhole matrix at 640 x 480, in pixels.
 INTRINSICS = np.array([[549.74946514, 0, 320], [0, 549.74946514, 240], [0, 0, 1]])
-CAMERA_ROTATION = np.diag([1.0, -1.0, -1.0])
-CAMERA_POSITION = np.array([0.5, 0.05, 1.0])
+CAMERA_ROTATION = np.diag([1.0, -1.0, -1.0])        # looking straight down, optical frame
+CAMERA_POSITION = np.array([0.5, 0.05, 1.0])        # metres, world frame: the overhead camera
 # How many cubes each layout shows: in the bin two lie under the heap, in towers two under
 # the cubes on top (the middle one of the tall tower shows a side). bin2 is the same drop settled
-# another way: one cube's top touched a neighbour's side, and that neighbour's top, tilted like
-# the first's, was taken for the same cube's and pulled its centre 27 mm off.
+# another way: one cube's top touches a neighbour's side, and that neighbour's top, tilted like
+# the first's, must not be taken for the same cube's; it would pull the centre 27 mm off.
 # bin3 is the bin 24 x 20 cm inside: every cube shows.
 SHOWN = {'bin': 7, 'bin2': 7, 'bin3': 9, 'turned': 9, 'towers': 7, 'rows': 9, 'grid9': 9}
 
@@ -51,8 +52,9 @@ def test_every_cube_seen_within_two_millimetres_and_a_degree_and_a_half(frame):
         position, turn = cubes[name]
         assert np.linalg.norm(position - cube.centre) < 0.002, name
         assert axis_gap_deg(cube.rotation, turn) < 1.5, name
-        # A rotation, not a mirror image: the angle test above takes either. In bin3 the three
-        # faces of a cube tilted 46.7 degrees gave a mirror, and as a quaternion it read 20.1.
+        # A rotation, not a mirror image: the angle test above takes either, but a mirror's
+        # quaternion is another turn. bin3 holds a cube tilted 46.7 degrees whose three faces
+        # fit a mirror too.
         assert np.isclose(np.linalg.det(cube.rotation), 1.0), name
         assert axis_gap_deg(rotation(*quaternion(cube.rotation)), turn) < 1.5, name
 

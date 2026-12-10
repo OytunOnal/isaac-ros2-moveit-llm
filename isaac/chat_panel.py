@@ -13,9 +13,13 @@ plain std_msgs, the same on both sides):
     agent/status   <-  what the robot is doing agent/reply <-  the model's answer
     agent/state    <-  idle or busy, every 2 s (none for a while: the agent is not running)
 
+Boundary: it reads the three agent topics above and shows their text as it comes, unchecked; a
+state other than idle or busy shows in white. Of its --arg values it reads only fresh, by
+presence: any value builds the panel anew.
+
 Sending it again clears the messages and leaves the window where it was put; with
-`--arg fresh=1` it builds the panel anew (after a change to this file). ROS messages are taken in once a frame, on Kit's own loop,
-so the panel is only ever changed from the main thread.
+`--arg fresh=1` it builds the panel anew (after a change to this file). ROS messages are taken
+in once a frame, on Kit's own loop, so the panel is only ever changed from the main thread.
 """
 import asyncio
 import builtins
@@ -26,15 +30,16 @@ import omni.ui as ui
 import rclpy
 from std_msgs.msg import Empty, String
 
-TITLE = 'Robot chat'
-OFFLINE_S = 6.0     # s without an idle/busy message: the agent is not running
-# omni.ui colours are 0xAABBGGRR.
+TITLE = 'Robot chat'    # the window's title, shown on its tab
+OFFLINE_S = 6.0     # s without an idle/busy message (sent every 2 s): the agent is not running
+# Bubble and text colour per message kind; omni.ui colours are 0xAABBGGRR.
 COLOURS = {
     'user': (0xFF8A4A1F, 0xFFFFFFFF),       # background, text: blue bubble, white text
     'reply': (0xFF3A3A3A, 0xFFF0F0F0),      # dark grey bubble
     'status': (0x00000000, 0xFFA0A0A0),     # no bubble, grey text
     'error': (0x00000000, 0xFF6060E0),      # red text
 }
+# The state label's colour, 0xAABBGGRR: green idle, orange busy, grey offline.
 STATE_COLOURS = {'idle': 0xFF60C060, 'busy': 0xFF30A0F0, 'offline': 0xFF808080}
 
 

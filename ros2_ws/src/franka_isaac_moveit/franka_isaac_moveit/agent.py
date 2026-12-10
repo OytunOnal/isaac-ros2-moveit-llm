@@ -19,9 +19,14 @@ in..."). The model reads it and goes on, tries another way, or tells the user. W
 tools out is the `table`: FakeTable here, which only keeps cube positions (to measure the model
 without the robot), or the robot (agent_robot.py).
 
+The boundary: this module reads the model's tool calls and nothing else. A call to a tool not
+listed, or with arguments that do not read, is answered as text and not carried out. A call
+that failed is not carried out again until the table changes, and the third such try ends the
+command. A command ends after MAX_CALLS tool calls.
+
 Credentials come from the environment, as the SDK finds them: an `ant auth login` sign-in, or
-ANTHROPIC_API_KEY. A local model (qwen3.5:4b on Ollama) was tried first: 14 of 18 commands at
-best, mixing up the user's left and right and swapping cubes by stacking them.
+ANTHROPIC_API_KEY. A local model (qwen3.5:4b on Ollama) does 14 of 18 commands at best: it mixes
+up the user's left and right and swaps cubes by stacking them.
 
     python3 -m franka_isaac_moveit.agent "put the red cubes in a tower"     (with FakeTable)
 """
@@ -36,18 +41,20 @@ from types import SimpleNamespace
 import anthropic
 from franka_isaac_moveit import drawing, grasp, shapes
 
+# The Claude model; AGENT_MODEL sets another, to measure it with agent_eval.
 MODEL = os.environ.get('AGENT_MODEL', 'claude-opus-5-5')
-# How hard the model thinks (it always does). On the fake table, high did all 24 commands, its
+# How hard the model thinks (it always does). On the fake table, high does all 24 commands, its
 # pictures recognisable to a blind judge 6 of 6; medium 5 of 6, with more tokens.
 EFFORT = os.environ.get('AGENT_EFFORT', 'high')
-# Tool calls in one command, at most: a model going round in circles stops. 12 was too few for a
-# picture laid cube by cube with move, or cleared and drawn again.
+# Tool calls in one command, at most: a model going round in circles stops. A picture laid cube
+# by cube with move, or cleared and drawn again, takes more than 12.
 MAX_CALLS = 30
-CUBE_SIZE = 0.05
+CUBE_SIZE = 0.05     # m, a cube's edge
 AREA = ((0.33, 0.68), (-0.25, 0.25))     # m, where a cube can be set down (grasp.FREE_AREA)
-STOPPED = 'stopped: the user stopped the robot'
+STOPPED = 'stopped: the user stopped the robot'     # the answer to a command the user stops
 USAGE = {'input_tokens': 0, 'output_tokens': 0, 'requests': 0}     # summed over every request
 
+# The model's instructions: the frame, the user's view, and which tool fits which request.
 SYSTEM = f"""You control a robot arm that moves 5 cm cubes on a table, by calling tools.
 Coordinates are metres in the robot's frame: x points forward from the robot's base (cubes can
 be set down at x {AREA[0][0]} to {AREA[0][1]}) and y points to the robot's own left (y
@@ -73,6 +80,7 @@ draw a better one.
 The robot is slow, so do not repeat what is done.
 When the request is done, answer the user in one or two plain sentences, in their language."""
 
+# What the model can call; read_call reads each call against these names.
 TOOLS = [
     {'name': 'see',
      'description': 'List the cubes on the table: name, colour, x, y, level (0 on the table, '
@@ -189,8 +197,8 @@ def run(command, table, model=MODEL, log=print, client=None, history=None,
                           f'({failed_why[key]}): change something, or stop and say why')
                 failed[key] += 1
             else:
-                # A shape or a picture is told of once its plan passes and the robot moves: told
-                # at the call, the panel listed every try the plan refused.
+                # A shape or a picture is told of once its plan passes and the robot moves, so
+                # the panel lists what the robot does, not each try the plan refuses.
                 if name in ('build', 'draw') and hasattr(table, 'started'):
                     table.started = lambda n=name, a=arguments: starting(n, a)
                 else:
@@ -259,8 +267,8 @@ def carry_out(table, name, arguments):
     """
     Call the tool on the table; a mistake in the call comes back as text for the model.
 
-    Only reading the call's arguments is guarded: an error inside the robot's run, caught here
-    too, once came back as a call not understood, with the cube still in the hand.
+    Only reading the call's arguments is guarded: an error inside the robot's run is raised, since
+    told as a call not understood it would hide a cube left in the hand.
     """
     try:
         call = read_call(table, name, arguments)
@@ -405,7 +413,8 @@ class FakeTable:
         """
         Say where `cube` could be set aside: a free spot, away from the cubes in `keep_off`.
 
-        Told only to move a cube first, the model put it on the very cube it was to stack on.
+        A spot is named because a model told only to move a cube first may set it on the very cube
+        it is to stack on.
         """
         others = [SimpleNamespace(x=x, y=y, z=CUBE_SIZE / 2 + level * CUBE_SIZE, yaw=0.0)
                   for n, (x, y, level) in self.cubes.items() if n != cube]

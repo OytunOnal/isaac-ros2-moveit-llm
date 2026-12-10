@@ -5,9 +5,9 @@ from ament_index_python.packages import get_package_share_directory
 from moveit_configs_utils import MoveItConfigsBuilder
 
 
-# MoveIt stops a trajectory that runs longer than expected, timed on the wall clock. Isaac runs
-# at 0.3-0.8x real time, so every move looked late and was cut short. The arm controller checks
-# arrival itself (goal tolerance and goal_time in ros2_controllers.yaml): MoveIt's watchdog is off.
+# MoveIt's watchdog stops a trajectory that runs longer than expected on the wall clock, and Isaac
+# runs at 0.3-0.8x real time, so it would cut every move short. The arm controller checks arrival
+# itself (goal tolerance and goal_time in ros2_controllers.yaml), so the watchdog is off.
 EXECUTION = {'trajectory_execution.execution_duration_monitoring': False}
 
 

@@ -1,9 +1,9 @@
 """
 Pick how much Isaac Sim draws, which sets how fast the simulation runs on this laptop.
 
-Drawing the viewport takes most of each frame: measured with the arm holding still, the simulation
-ran at 0.18 of real time at 1920x1080, 0.34 at 1280x720, 0.56 at 640x360 and 0.85 with the viewport
-off. Physics is the same in every mode; only what is drawn changes.
+Drawing the viewport takes most of each frame: with the arm holding still, the simulation runs
+at 0.18 of real time at 1920x1080, 0.34 at 1280x720, 0.56 at 640x360 and 0.85 with the
+viewport off. Physics is the same in every mode; only what is drawn changes.
 
     python isaacsim_send.py --file isaac/viewport.py --arg mode=off     batch runs, fastest
     python isaacsim_send.py --file isaac/viewport.py --arg mode=dev     watching while developing
@@ -15,6 +15,7 @@ import isaacsim.core.experimental.utils.app as app_utils
 from omni.kit.viewport.utility import get_active_viewport
 import omni.timeline
 
+# Viewport resolution in pixels, None for not drawn; each trades speed for detail as above.
 MODES = {'off': None, 'dev': (640, 360), 'video': (1920, 1080)}
 
 chosen = str(mode) if 'mode' in dir() else ''         # noqa: F821

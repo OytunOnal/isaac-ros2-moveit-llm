@@ -16,6 +16,10 @@ plan() turns a shape into tasks in pick_place's form ({label, cube, to} or {labe
 checking that every spot is free when its cube goes down: the robot's cubes are moved in order in
 a copy of where it believes they are. expected() says where each cube ends up, to judge the shape
 by Isaac's truth once it is built.
+
+The shape comes from the command as given. layout() refuses, with ShapeError, an unknown kind, a
+cube named twice, a pyramid of other than 3 or 6 cubes, a picture its cubes do not match and a
+picture drawing.py rejects; plan() refuses a spot already taken.
 """
 import math
 from types import SimpleNamespace
@@ -23,23 +27,23 @@ from types import SimpleNamespace
 from franka_isaac_moveit import drawing
 from franka_isaac_moveit.grasp import body_cut, ranked_yaws, TABLE_TIPS
 
-CUBE_SIZE = 0.05
+CUBE_SIZE = 0.05        # m: the edge of every cube in the scene
 TABLE_CENTRE_Z = 0.0236  # m: a cube's centre lying on the table, in panda_link0
-GAP = 0.001             # m between neighbours: placing was within 1 mm in the pyramid
-STEP = CUBE_SIZE + GAP
+GAP = 0.001             # m between neighbours: placing lands within about 1 mm
+STEP = CUBE_SIZE + GAP  # m between neighbours' centres
 # m between the rows of `sort`. A cube set down in a row has the fingers across the row, reaching
 # 68.5 mm from its centre (grasp.py); the next row's cubes must stay clear of them.
 ROW_APART = 0.10
 APART = CUBE_SIZE * math.sqrt(2) + 0.005    # m: two cubes turned any way this far apart miss
-# Empty cells between towers of two colours in `stacks`. With one (towers 102 mm apart), a cube
-# lowered beside a tower three high was stopped 74 mm above its goal, twice, and the second time
-# the tower fell: the hand is about 20 cm wide along the fingers. Two leave 153 mm.
+# Empty cells between towers of two colours in `stacks`. The hand is about 20 cm wide along the
+# fingers: one cell (towers 102 mm apart) lets a cube lowered beside a tower three high hit the
+# tower and knock it over. Two leave 153 mm.
 STACKS_GAP = 2
 # Where a shape goes when the robot picks the place: the free place nearest this. Towers by
 # colour go to the robot's side of the table, where the arm reaches easily, and leave the middle
-# free; at the far side (x 0.65) the hand came down beside them in cramped postures.
+# free; at the far side (x 0.65) the hand reaches beside them only in cramped postures.
 NEAR = {'stacks': (0.38, 0.0)}
-KINDS = ('row', 'tower', 'pyramid', 'sort', 'stacks', 'drawing')
+KINDS = ('row', 'tower', 'pyramid', 'sort', 'stacks', 'drawing')    # the kinds layout() builds
 
 
 class ShapeError(ValueError):
@@ -56,8 +60,8 @@ def plan(kind, cubes, at, along='y', cubes_now=None, label='shape', height=None,
 
     A cube where the robot found it may be turned any way, and reaches up to 35 mm from its
     centre: it takes a spot closer than APART. A cube the plan has put down is square to the
-    shape, and takes one closer than a cube. Counting every cube as square, a spot 52 mm from a
-    turned cube was taken as free, and the cube set down there landed on its corner.
+    shape, and takes one closer than a cube. A turned cube blocks a spot 52 mm away that a
+    square one leaves free.
     """
     goals = layout(kind, cubes, at, along, height, grid)
     where = {name: (*xy[:2], xy[2] if len(xy) > 2 else 0, False)
@@ -116,9 +120,8 @@ def waits_for(kind, cubes, at, along='y', cubes_now=None, height=None, grid=None
              for cube, goal in goals.items()}
     if kind == 'drawing':
         # A picture's cubes come in drawing.order, each with a free axis for the fingers when
-        # its turn comes; taken out of that order, a cube was put down last between three
-        # neighbours, no axis free, and came down tilted 12 mm off. Each waits for the cubes of
-        # the cells beside it that come before it.
+        # its turn comes; out of that order a cube can come last between three neighbours with
+        # no axis free. Each waits for the cubes of the cells beside it that come before it.
         cells = drawing.order(drawing.parse(grid))
         for i, (cube, cell) in enumerate(zip(cubes, cells)):
             waits[cube] |= {cubes[j] for j, other in enumerate(cells[:i])
@@ -131,8 +134,7 @@ def by_side(cubes, cubes_now, along='y'):
     Return the cubes of towers by colour, colour by colour along the row as they now stand.
 
     Each colour's tower goes on the side of the row where its cubes are, whatever order the
-    colours were named in. Named blue first, the blue tower's cell was where a red cube still
-    stood: the towers went to the table's edge by the robot's base, and a grip there slipped.
+    colours were named in, so no tower's cell is where a cube of another colour still stands.
     Within a colour the order is kept (bottom first).
     """
     axis = 1 if along == 'y' else 0
@@ -151,8 +153,8 @@ def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0
     Every spot of the shape must lie in `area` (where a cube can be set down, as grasp.FREE_AREA),
     the shape must plan (no spot taken), and the cubes must stand `clear` of every spot, leaving
     the fingers room: first every cube, then, with no such place, only those not in the shape.
-    Kept clear of the others only, a shape was put in among its own cubes still to be moved,
-    and the first of them boxed in the next. The hand's body must miss the stacked cubes as each
+    Every cube comes first because a shape among its own cubes still to be moved can box one of
+    them in with the next it sets down. The hand's body must miss the stacked cubes as each
     cube goes down (body_clear).
     """
     (x_low, x_high), (y_low, y_high) = area
@@ -186,10 +188,10 @@ def body_clear(kind, cubes, at, along, cubes_now, height=None, grid=None):
     Return whether the hand's body misses every stacked cube as each cube of the shape goes down.
 
     Cube by cube in the shape's order, the hand turns as pick_place turns it (the first of
-    grasp.ranked_yaws, with the cubes already down and every other cube in the way). Kept 144 mm
-    from every stacked cube instead, a tree seven cells wide found no place between the
-    palette's rows; at 120 mm from a tower two high, a pyramid's second base cube, set down with
-    the fingers across the row, turned the body into the tower and knocked it over.
+    grasp.ranked_yaws, with the cubes already down and every other cube in the way). A fixed
+    distance from stacked cubes is wrong both ways: a hand turned across a row fits closer, and
+    a cube whose neighbour forces the fingers across the row turns the body towards a tower
+    further off.
     """
     def cube(x, y, level):
         return SimpleNamespace(x=x, y=y, z=TABLE_CENTRE_Z + level * CUBE_SIZE, yaw=0.0)

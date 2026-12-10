@@ -9,13 +9,15 @@ from franka_isaac_moveit.pose6d import Seen3d
 import numpy as np
 import pytest
 
-DATA = pathlib.Path(__file__).parent / 'data'
+DATA = pathlib.Path(__file__).parent / 'data'      # saved frames and Isaac's true poses
+# The overhead camera's pinhole matrix at 640 x 480, in pixels.
 INTRINSICS = np.array([[549.74946514, 0, 320], [0, 549.74946514, 240], [0, 0, 1]])
 CAMERA_ROTATION = np.diag([1.0, -1.0, -1.0])        # looking straight down, optical frame
-CAMERA_POSITION = np.array([0.5, 0.05, 1.0])
-RESTING_Z = 0.0236                                  # a cube's centre resting on the table
-CUBE_SIZE = 0.05
-# Frames from before the truth was saved with them: three cubes on the table, the arm at ready.
+CAMERA_POSITION = np.array([0.5, 0.05, 1.0])        # metres, world frame: the overhead camera
+RESTING_Z = 0.0236                                  # metres: a cube's centre resting on the table
+CUBE_SIZE = 0.05                                    # metres: a cube's edge
+# Frames saved without a truth file, their cubes written here by hand: three cubes on the table,
+# the arm at ready.
 OLD_FRAMES = {
     'overhead': {'red': (0.45, -0.15), 'blue': (0.55, 0.05), 'green': (0.45, 0.25)},
     # The blue cube's top shows almost white under the lamp.
@@ -24,13 +26,13 @@ OLD_FRAMES = {
 # isaac/setup_scene.py layouts, saved with Isaac's true poses: nine cubes spread out, in rows of
 # one colour touching, in towers (only the top of each shows), and turned by up to 45 degrees.
 # redtower and neartowers: towers of one colour each, as the robot sorted them, at the far side
-# and at the robot's side. A tower's two side faces showed as one face 87 to 90 mm tall, and its
-# top cube went unseen.
+# and at the robot's side. A tower's two side faces can look like one face 87 to 90 mm tall; its
+# top cube must still be seen.
 # hirow: three yellow and two red cubes along the sides, at 1280 x 960; the far yellow's top
-# edge showed as a face 66 mm long seen edge-on, and the cube was lost.
+# edge shows as a face 66 mm long seen edge-on, and the cube must still be found.
 # tower3 and edgetower: towers by colour in a row at x 0.38, as the robot sorted them, red three
-# and two high. The red tower's side, seen near edge-on, was split where its points bunched, not
-# where its cubes meet; faces of two levels grouped, and a red cube showed between two others.
+# and two high. The red tower's side, seen near edge-on, must split where its cubes meet, not
+# where its points bunch; faces of two levels grouped would show a red cube between two others.
 LAYOUTS = ['grid9', 'rows', 'towers', 'turned', 'redtower', 'neartowers', 'hirow', 'tower3',
            'edgetower']
 # Cubes under others that show enough of a side to be found: the middle of the tall tower, and
@@ -41,7 +43,7 @@ SIDE_SHOWN = {'towers': ['blue_1'], 'neartowers': ['red_1', 'blue_2', 'green_2']
               'redtower': ['red_1', 'green_2'],
               'tower3': ['red_1', 'red_2', 'green_1', 'blue_1'],
               'edgetower': ['red_1', 'green_2', 'blue_2']}
-SIDE_Z = {}
+SIDE_Z = {}     # metres: a frame's own height tolerance for side-seen cubes; others use 2 mm
 
 
 def visible(frame):

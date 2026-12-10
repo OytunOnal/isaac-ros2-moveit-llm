@@ -46,10 +46,10 @@ import time
 import py_trees
 from py_trees.common import Status
 
-PICK = ['approach', 'descend', 'grip', 'lift']        # after look and open (work.open_fingers)
+PICK = ['approach', 'descend', 'grip', 'lift']        # pick steps, after look and open, in order
 MAX_UNCOVER = 5         # cubes lifted off the one to pick: after that many it gives up
 MAX_ASIDE = 3           # cubes moved aside from the one to pick: then it squeezes in
-PLACE = ['carry', 'lower', 'release', 'withdraw']
+PLACE = ['carry', 'lower', 'release', 'withdraw']     # place steps, after holding?, in order
 
 
 class Act(py_trees.behaviour.Behaviour):
@@ -70,7 +70,7 @@ class Act(py_trees.behaviour.Behaviour):
 
 class Check(py_trees.behaviour.Behaviour):
     """
-    A question about the world, answered from Isaac's truth and recorded like a step.
+    A question about the world, answered by `work` and recorded like a step.
 
     A `must` check is part of the task, so a no is the task failing there; otherwise it only picks
     a branch, and a no is an answer, not a failure.
@@ -96,7 +96,7 @@ class Until(py_trees.decorators.Decorator):
     Tick the child again while it fails, up to `limit` times, unless `gave_up` says to stop.
 
     py_trees' Retry also retries a step that failed for good, such as a cube no posture can reach;
-    a lift that failed should end the task, not run again four times.
+    such a failure ends the task through `gave_up`.
     """
 
     def __init__(self, name, child, limit, gave_up):

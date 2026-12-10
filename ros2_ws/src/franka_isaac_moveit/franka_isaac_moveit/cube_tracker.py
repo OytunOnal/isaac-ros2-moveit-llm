@@ -8,23 +8,26 @@ tracker gives each a name, red_1, red_2..., and keeps it:
     where it put each cube it moved (moved()), so a moved cube is found where it was put;
   - a cube seen somewhere new takes the name of a cube of its colour that is no longer where it
     was, but only if there is exactly one such cube and nothing now stands on its spot; otherwise
-    it gets a new name. Guessing went wrong: with the arm hiding one red cube while another was
-    put down, the new one took the hidden one's name;
+    it gets a new name, since a cube hidden from view and a cube that moved look the same here;
   - a cube no longer seen (under the hand, or covered by another) keeps its last pose, unseen;
   - a cube on top of others tells there are cubes below it the camera cannot see; until one
     shows, each is a placeholder named unknown_1, unknown_2..., colour unknown.
 
 Only the cubes seen in a frame, and the placeholders under them, come out of update(): readers
-keep the last pose of the rest, and can tell a fresh pose from an old one. Update only from frames
-with the arm out of the camera's view (cube_finder does it on request, see pick_place's look).
+keep the last pose of the rest, and can tell a fresh pose from an old one.
+
+It reads the cubes cube_finder.find_cubes sees in one frame, and the robot's word on where it put
+a cube. It trusts a frame as whole: update only from frames with the arm out of the camera's view
+(cube_finder does it on request, see pick_place's look). A moved report for a name it does not
+know is ignored.
 """
 from dataclasses import dataclass, replace
 import math
 
-CUBE_SIZE = 0.05
+CUBE_SIZE = 0.05        # m, as in isaac/setup_scene.py
 SAME_PLACE = 0.02       # m: seen this close to a cube's last pose, it is that cube
-INSIDE = 0.04           # m: centres this close, two cubes would be inside each other (50 mm)
-UNKNOWN = 'unknown'
+INSIDE = 0.04           # m: centres this close, two 50 mm cubes would be inside each other
+UNKNOWN = 'unknown'     # colour and name stem of a placeholder: a cube below one seen, unseen
 
 
 @dataclass
@@ -70,9 +73,8 @@ class Tracker:
         One where a cube of its colour is seen is that cube; one that would be inside a cube
         seen, of any colour, is no cube at all.
 
-        A copy once stayed remembered where its cube stood, and MoveIt and the grip planning
-        took it for a second cube beside it. A red cube found once 47 mm up in a red tower, 24 and
-        26 mm from the two seen, stayed, and the robot found the next cube boxed in by it.
+        A copy left remembered where its cube stands is a second cube to MoveIt and the grip
+        planning, and can box in the cube the robot reaches for next.
         """
         for cube in shown:
             for name in [n for n, c in self.cubes.items() if not c.seen and n != cube.name and (

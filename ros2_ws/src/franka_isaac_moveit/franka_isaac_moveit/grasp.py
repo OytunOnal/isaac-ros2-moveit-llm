@@ -10,18 +10,18 @@ round: ranked_yaws() gives both, the cubes in each one's way, the way with fewes
 """
 import math
 
-CUBE_SIZE = 0.05
+CUBE_SIZE = 0.05                          # m: the edge of every cube in the scene
 GRIP_OPENING = CUBE_SIZE + 2 * 0.006      # m between the fingers coming down on a cube
 FINGER_THICKNESS = 0.0685 - 0.04            # m: fully open (0.04 a finger) they reach 68.5 mm
 FINGER_OUTER = GRIP_OPENING / 2 + FINGER_THICKNESS  # m from the hand's centre, at GRIP_OPENING
-FINGER_HALF_WIDTH = 0.0105  # m, across the finger axis
+FINGER_HALF_WIDTH = 0.0105  # m, across the finger axis: each finger is 21 mm wide
 MARGIN = 0.005              # m kept clear besides; placing is good to about 1.5 mm
 # The hand's body, from its collision mesh (moveit_resources_panda_description hand.stl): 104 mm
 # out along the finger axis, 31.6 mm across it, its bottom 46 mm above the fingertips. Setting a
 # cube on the table, that is 60 mm up: a cube passes under it, a tower two high does not.
 BODY_HALF_LENGTH = 0.104    # m, along the finger axis
 BODY_HALF_WIDTH = 0.0316    # m, across it
-BODY_ABOVE_TIPS = 0.046     # m
+BODY_ABOVE_TIPS = 0.046     # m, from the fingertips up to the body's bottom
 
 
 def free_yaws(x, y, yaw, fingertip_z, others):
@@ -43,7 +43,7 @@ def ranked_yaws(x, y, yaw, fingertip_z, others):
     `others` is a list of cubes or a dict of them by name; the cubes in the way come as the list's
     cubes or the dict's names. The ways are ranked by how deep the fingers would cut into cubes
     (overlap), then by how many they come within MARGIN of: a finger brushing a cube's side
-    still comes down, one over a cube lands on it, and the descent was aborted 20 mm short. With
+    still comes down, one over a cube lands on it and stops the descent short. With
     both alike, `yaw` comes first.
     """
     items = others.items() if isinstance(others, dict) else [(o, o) for o in others]
@@ -120,9 +120,9 @@ def fold(yaw):
 
 
 # Where a cube can be set down out of the way: in easy reach and in the camera's view. Nearer the
-# base than 0.33 m, a hand straight above the table found no posture with a straight line down.
+# base than 0.33 m, a hand straight above the table has no posture with a straight line down.
 FREE_AREA = ((0.33, 0.68), (-0.25, 0.25))   # m, x and y in panda_link0
-SPOT_STEP = 0.01                            # m between spots tried
+SPOT_STEP = 0.01                            # m between spots tried: about 1,800 over FREE_AREA
 APART = 2 * CUBE_SIZE / 2 * math.sqrt(2) + MARGIN   # m: two cubes turned any way cannot touch
 TABLE_TIPS = 0.014                          # m: fingertips' height setting a cube on the table
 
@@ -134,7 +134,7 @@ def free_spot(near, cubes, keep_off=(), keep_off_by=0.12):
     The spot is in FREE_AREA, at least APART from every cube in `cubes` (x, y, z, yaw), at least
     `keep_off_by` from every point in `keep_off` (a tower being taken apart, a task's own goal),
     and the open fingers can set a cube down there square to panda_link0: a hand turned 90 degrees
-    found no posture at some spots, so a spot that needs one is passed over.
+    has no posture at some spots, so a spot that needs one is passed over.
     """
     (x_low, x_high), (y_low, y_high) = FREE_AREA
     spots = [(x_low + i * SPOT_STEP, y_low + j * SPOT_STEP)

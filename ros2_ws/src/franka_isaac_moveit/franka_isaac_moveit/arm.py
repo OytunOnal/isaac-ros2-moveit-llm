@@ -9,12 +9,16 @@ marked linear are the short straight ones to a cube and away from it.
 The arm has seven joints, so one hand pose has many arm postures. A free move aims at the posture
 inverse kinematics finds nearest to "ready" (the arm upright, the elbow up), not wherever OMPL ends
 up. A linear move goes in a straight line, from move_group's Cartesian path service: inverse
-kinematics every 5 mm, each step started from the last, so the joints cannot jump. Pilz LIN did
-this first and failed from many postures (its IK along the line jumped, asking a joint for 5.1
-rad/s^2 against 3.75). If there is no straight line, the move goes to the posture nearest to where
-the arm is, in joint space (Pilz PTP). PTP is no straight line: near the robot's base the hand
-strayed 19 mm sideways on a 0.1 m descent and knocked the cube, so a PTP path straying more than
-MAX_STRAY_MM is refused, and every linear move reports its planner and how far its path strays.
+kinematics every 5 mm, each step started from the last, so the joints cannot jump (Pilz LIN's IK
+along the line jumps, asking a joint for 5.1 rad/s^2 against 3.75). If there is no straight line,
+the move goes to the posture nearest to where the arm is, in joint space (Pilz PTP). PTP is no
+straight line: near the robot's base the hand strays 19 mm sideways on a 0.1 m descent, enough to
+knock the cube. So a PTP path straying more than MAX_STRAY_MM is refused, and every linear move
+reports its planner and how far its path strays.
+
+Reads the arm's joint states through MoveItPy's planning scene monitor, and answers from
+move_group's Cartesian path service and the gripper action. A Cartesian path short of the full
+line is refused, as is a gripper goal the controller rejects or leaves unanswered.
 """
 import copy
 import math
@@ -36,61 +40,58 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from shape_msgs.msg import SolidPrimitive
 
-BASE, HAND = 'panda_link0', 'panda_hand'
-FINGERS = ['panda_leftfinger', 'panda_rightfinger']
-FINGER_JOINT = 'panda_finger_joint1'
+BASE, HAND = 'panda_link0', 'panda_hand'     # MoveIt's planning frame and the hand link it moves
+FINGERS = ['panda_leftfinger', 'panda_rightfinger']     # links that may touch a cube
+FINGER_JOINT = 'panda_finger_joint1'    # the gripper controller's one commanded joint
 FINGER_OPEN = 0.04      # m per finger: the gripper opens to 0.08
 GRIP_EFFORT = 20.0      # N; ample for a 0.1 kg cube at friction 1.0, below Franka's 70 N
 # How far inside the object's faces the fingers aim. At the finger drives' 400 N/m that is 4 N a
-# finger, 8 N of hold at friction 1 for a 1 N cube. Aiming fully closed instead, both drives sat
-# at their 7.2 N limit and nothing kept the pair centred: it slid 5 mm sideways with the cube.
-# Short of the limit, a sideways shift raises one finger's force, lowers the other's, and is
-# pushed back.
+# finger, 8 N of hold at friction 1 for a 1 N cube. It stays short of the drives' 7.2 N limit so a
+# sideways shift raises one finger's force, lowers the other's, and is pushed back; at the limit
+# nothing keeps the pair centred and it slides sideways with the cube.
 GRIP_DEPTH = 0.01       # m
-# A held cube is planned as this much smaller on every side. Picked off another cube, it rests on
-# it, and MoveIt saw the two touching and refused every move from there ("green_cube - red_cube").
+# A held cube is planned as this much smaller on every side: picked off another cube, it rests on
+# it, and MoveIt refuses every move that starts with the two touching.
 HELD_SHRINK = 0.002     # m
 # The whole table as a box for planning, in panda_link0: the sample scene's table spans x -0.17 to
 # 1.45 and y -1.59 to 1.59 there (measured from its bounds). Its top is where the cubes rest in
 # Isaac, 1.4 mm below panda_link0 (measured, with the table's triangle mesh as its collider; see
-# isaac/setup_scene.py). The robot's base stands in it, which MoveIt is told to allow. Modelling
-# only the part in front of the base left the rest unknown to MoveIt.
-TABLE_TOP = -0.0014
-TABLE_SIZE = (1.62, 3.18, 0.04)
-TABLE_CENTER = (0.64, 0.0, TABLE_TOP - TABLE_SIZE[2] / 2)
+# isaac/setup_scene.py). The robot's base stands in it, which MoveIt is told to allow.
+TABLE_TOP = -0.0014     # m
+TABLE_SIZE = (1.62, 3.18, 0.04)     # m: x, y, thickness
+TABLE_CENTER = (0.64, 0.0, TABLE_TOP - TABLE_SIZE[2] / 2)   # m, the box's centre
 # The bin of isaac/setup_scene.py (BINS): inner length (x) and width (y), wall height and
 # thickness, m. Where it stands comes on /isaac_truth_tf as frame 'bin', as a fixture's would be
 # known from calibration, like the camera's.
 BIN_SIZE = (0.24, 0.20, 0.05, 0.01)
-BASE_LINK = 'panda_link0'
-ARM_GROUP = 'panda_arm'
+BASE_LINK = 'panda_link0'   # the robot link the table may touch
+ARM_GROUP = 'panda_arm'     # the SRDF's planning group for the seven arm joints
 READY = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]   # the SRDF's "ready" posture, rad
-IK_TIMEOUT_S = 0.5
-# Inverse kinematics returns the first posture it finds, which can be far from the seed: once it
-# put joint 1 at 2.27 rad and joint 3 0.065 rad from its limit, and the straight move down from
-# there ran joint 3 into its limit (hand stopped 40 mm short, 9 degrees tilted). So it is solved
-# several times and the posture nearest the seed wins, among those clear of every joint limit.
+IK_TIMEOUT_S = 0.5      # s per IK solve; IK_ATTEMPTS of them bound a posture search to 8 s
+# Inverse kinematics returns the first posture it finds, which can be far from the seed: a posture
+# with joint 3 0.065 rad from its limit runs that joint into its limit on the straight move down.
+# So it is solved several times and the posture nearest the seed wins, among those clear of every
+# joint limit.
 IK_ATTEMPTS = 16
 SEED_SPREAD_RAD = 0.4   # spread of the seeds around the first one, per joint
 SAME_POSTURE_RAD = 0.05  # IK answers closer than this in every joint are the same posture
 # A posture further than this in any joint from where IK started (READY, or the current posture
-# for a vertical move) is not used: reaching one far from READY, the arm swung through the table
-# and the move was aborted with the hand 0.6 m from its goal.
+# for a vertical move) is not used: reaching one far from READY swings the arm through the table.
 MAX_FROM_SEED_RAD = 1.5
-LIMIT_MARGIN = 0.2      # rad
+LIMIT_MARGIN = 0.2      # rad a posture keeps from every joint limit, so a line from it has room
 # A vertical move whose planned path strays further than this from the line is not made: a PTP
-# fallback strayed 19 mm near the base and knocked the cube it was reaching for.
+# path strays 19 mm near the base, enough to knock the cube it reaches for.
 MAX_STRAY_MM = 5.0
 # Straight lines: a waypoint every 5 mm; a joint moving more than 0.1 rad between two of them means
 # the IK solution jumped, and the line is refused.
 LINE_STEP_M = 0.005
-LINE_JUMP_RAD = 0.1
+LINE_JUMP_RAD = 0.1     # rad: an IK jump between two waypoints, see above
 # Velocity and acceleration scaling of straight lines: full speed. Swept from 0.1 to 1.0 with three
 # tasks each, every task was placed within 0.2 mm, and the hand strayed sideways from the vertical
 # at most 0.4 mm at 0.1 and 2.3 mm at 1.0 (the open fingers clear a cube by 15 mm a side). Beyond
-# 0.7 a task got no faster: the per-move overhead dominates.
+# 0.7 a task gets no faster: the per-move overhead dominates.
 LINE_SPEED = 1.0
-READY_TRIES = 5
+READY_TRIES = 5         # plans to ready, a second apart, while the first joint states arrive
 UNSTICK_RISE = 0.08    # m straight up before planning to ready again, when no plan could start
 
 
@@ -116,8 +117,8 @@ class Arm:
         Move the hand, pointing down and turned by `yaw`, to (x, y, z); raise if it cannot.
 
         With `then_down_to`, a free move picks an arm posture from which a straight line down to
-        that height can be planned: near the robot's base, from the posture nearest "ready", it
-        could not. Return what happened, for the task's step record (see execute).
+        that height can be planned: near the robot's base, the posture nearest "ready" has none.
+        Return what happened, for the task's step record (see execute).
         """
         below = hand_down(x, y, then_down_to, yaw) if then_down_to is not None else None
         facts = self.move_pose(hand_down(x, y, z, yaw), linear=linear, then_line_to=below)
@@ -182,8 +183,8 @@ class Arm:
 
         With `avoid_collisions`, None if any point of it touches what is in MoveIt's scene. That
         is checked here, not by the service: the cubes and the bin's walls are in this node's
-        scene (MoveItPy's), and move_group's own scene, which the service checks, had none of
-        them. Asked to avoid collisions, it passed a line in that knocked a cube flat.
+        scene (MoveItPy's), and move_group's own scene, which the service checks, has none of
+        them.
         """
         request = GetCartesianPath.Request(
             group_name=ARM_GROUP, link_name=HAND, waypoints=[goal.pose], max_step=LINE_STEP_M,
@@ -198,19 +199,17 @@ class Arm:
             return None
         line = RobotTrajectory(self.moveit.get_robot_model())
         line.set_robot_trajectory_msg(start, answer.solution)
-        line.joint_model_group_name = ARM_GROUP   # without it MoveIt found no controller to run it
-        # The service returned waypoints without times (the controller aborted at once); time
-        # them here.
+        line.joint_model_group_name = ARM_GROUP   # without it MoveIt finds no controller to run it
+        # The service returns waypoints without times, which the controller aborts; time them here.
         line.apply_totg_time_parameterization(LINE_SPEED, LINE_SPEED)
         with self.scene.read_only() as scene:
-            if avoid_collisions:        # every waypoint (is_path_valid took no trajectory here)
+            if avoid_collisions:        # every waypoint: is_path_valid takes no trajectory here
                 if any(scene.is_state_colliding(state, ARM_GROUP, False)
                        for state, _duration in line):
                     return None
             # Else the fingers may touch cubes (they go down beside them), but nothing else of the
-            # robot may touch the table or a cube. Unchecked, the hand's body, 20 cm long along the
-            # fingers, came down beside a tower two cubes high with its bottom below the tower's
-            # top, and knocked the tower over (PhysX's contact report: 2.5 N s on panda_hand).
+            # robot may touch the table or a cube: the hand's body, 20 cm long along the fingers,
+            # reaches below the top of a tower two cubes high beside it.
             elif body_touches(scene, line):
                 return None
         return line
@@ -224,14 +223,13 @@ class Arm:
         return self.move_pose(goal, linear=True)
 
     def move_ready(self):
-        # Planned right after the process starts, the start state was now and then still every
-        # joint at zero (MoveItPy does not wait for joint states, see moveit_py.yaml), in
-        # collision with itself ('panda_hand - panda_link5'): try again once they have come.
+        # Right after the process starts, the start state can still be every joint at zero
+        # (MoveItPy does not wait for joint states, see moveit_py.yaml), in collision with itself:
+        # plan_ready tries again until they come.
         plan = self.plan_ready()
         if not plan:
-            # Left with a finger against a cube (a move stopped as it went down beside others),
-            # every plan starts in collision and is refused ('blue_3 - panda_leftfinger'): the
-            # arm stayed stuck there. A straight line up is not checked for that: rise, then plan.
+            # With a finger against a cube, every plan starts in collision and is refused. A
+            # straight line up is not checked for that: rise, then plan.
             self.rise(UNSTICK_RISE)
             plan = self.plan_ready(tries=1)
         if not plan:
@@ -268,12 +266,12 @@ class Arm:
         """
         Return the distinct IK postures for `goal`, clear of limits, nearest `seed` first.
 
-        IK starts from `seed` once and then from seeds spread around it. From the same seed every
-        time it found the same posture, or at times none; from fully random seeds, only postures
-        too far from READY to use.
+        IK starts from `seed` once and then from seeds spread around it: from the same seed every
+        time it finds the same posture or none, and from fully random seeds only postures too far
+        from READY to use.
         """
-        # The fingers as they are now. A fresh RobotState has them closed, and a line in checked
-        # so missed what the open fingers hit: a tilted cube was knocked flat on a clear line.
+        # The fingers as they are now: a fresh RobotState has them closed, and a line checked from
+        # it misses what the open fingers hit.
         fingers = self.finger_position()
         found = []
         for attempt in range(IK_ATTEMPTS):
@@ -288,8 +286,8 @@ class Arm:
             joints = list(state.get_joint_group_positions(ARM_GROUP))
             new = all(max(abs(a - b) for a, b in zip(joints, other)) > SAME_POSTURE_RAD
                       for _, other, _ in found)
-            # Not the wrist (joint 7): turning the hand about its own axis swings nothing. With
-            # it, every grip of a tilted cube with the fingers turned 90 degrees was dropped.
+            # Not the wrist (joint 7): turning the hand about its own axis swings nothing, and
+            # counting it drops every grip of a tilted cube with the fingers turned 90 degrees.
             near_seed = max(abs(a - b) for a, b in zip(joints[:6], seed[:6])) <= MAX_FROM_SEED_RAD
             if new and near_seed and self.limit_margin(joints) >= LIMIT_MARGIN:
                 state.update()
@@ -301,8 +299,8 @@ class Arm:
         Return a posture at `goal` with a plannable straight line down to `below`, and tries.
 
         Candidates come from seeds around READY, then the one needing the least joint motion from
-        where the arm is goes first: ranked by distance from READY, a 0.1 m carry swung joints 1
-        and 3 by 0.7-1.2 rad, and Isaac's drives fell 0.15 rad behind such a swing.
+        where the arm is goes first: ranked by distance from READY, a 0.1 m carry can swing joints
+        1 and 3 by 0.7-1.2 rad, and Isaac's drives fall 0.15 rad behind such a swing.
         """
         postures = sorted(self.postures_for(goal, READY),
                           key=lambda state: self.swing(state.get_joint_group_positions(ARM_GROUP)))
@@ -504,7 +502,7 @@ def wait(node, future, timeout_s=30.0):
     Spin `node` until `future` completes.
 
     Spun here, in the calling thread: an executor spinning in a second thread next to MoveItPy
-    crashed the process (segfault) when the gripper's result came in.
+    segfaults the process when the gripper's result comes in.
     """
     rclpy.spin_until_future_complete(node, future, timeout_sec=timeout_s)
     if not future.done():

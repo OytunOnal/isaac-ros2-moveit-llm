@@ -4,9 +4,9 @@ import math
 
 from franka_isaac_moveit.grasp import deepest_cut, free_yaws, ranked_yaws
 
-Z = 0.0236              # a cube on the table
-TIPS = 0.014            # fingertips 15 mm above the table, gripping a cube on it
-STEP = 0.052            # cubes side by side, 2 mm apart
+Z = 0.0236              # metres: a cube's centre on the table
+TIPS = 0.014            # metres: fingertips 15 mm above the table, gripping a cube on it
+STEP = 0.052            # metres: cubes side by side, 2 mm apart
 
 
 @dataclass
@@ -62,8 +62,8 @@ def test_boxed_in_the_way_with_fewest_cubes_in_it_comes_first_with_their_names()
 
 
 def test_the_narrower_opening_fits_where_the_full_one_did_not():
-    # 95 mm away along the finger axis, its near side 70 mm out: fully open, the fingers reached
-    # 68.5 mm and with the 5 mm margin it was in the way; at the grip opening they reach 59.5.
+    # 95 mm away along the finger axis, its near side 70 mm out: fully open, the fingers reach
+    # 68.5 mm and with the 5 mm margin it is in the way; at the grip opening they reach 59.5.
     assert free_yaws(0.5, 0.0, 0.0, TIPS, [Cube(0.5, 0.095)]) == [0.0, math.pi / 2]
 
 
@@ -96,7 +96,7 @@ def test_how_deep_the_fingers_cut_brushing_is_no_cut():
 
 def test_a_tower_two_high_beside_the_hand_s_body_rules_that_way_out():
     # The hand's body, 204 mm long along the fingers, comes down 46 mm above the fingertips:
-    # setting a cube on the table 120 mm from a tower two cubes high, it knocked the tower over.
+    # setting a cube on the table 120 mm from a tower two cubes high, it hits the upper cube.
     tower = [Cube(0.38, 0.0), Cube(0.38, 0.0, Z + 0.05)]
     assert free_yaws(0.50, 0.0, 0.0, TIPS, tower) == [0.0]
     assert free_yaws(0.50, 0.0, 0.0, TIPS, tower[:1]) == [0.0, math.pi / 2]   # one cube: under it

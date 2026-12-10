@@ -14,8 +14,8 @@ import math
 
 import numpy as np
 
-CUBE_SIZE = 0.05
-FLAT_DEG = 3            # tilted less than this, a cube is gripped from straight above as before
+CUBE_SIZE = 0.05        # m, the edge of every cube in isaac/setup_scene.py
+FLAT_DEG = 3            # degrees: tilted less than this, a cube is gripped from straight above
 
 
 def rotation(turn):

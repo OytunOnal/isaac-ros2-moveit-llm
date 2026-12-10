@@ -6,7 +6,7 @@ from franka_isaac_moveit.shapes import (expected, free_place, plan, ROW_APART, S
                                         STEP, waits_for)
 import pytest
 
-AT = (0.45, 0.10)
+AT = (0.45, 0.10)       # metres (x, y): the spot the shapes are built around
 
 
 def test_a_row_is_centred_on_its_spot_one_step_apart():
@@ -92,13 +92,13 @@ def test_towers_by_colour_go_to_the_robots_side_when_it_is_free():
            'blue_1': (0.50, 0.00), 'blue_2': (0.38, 0.15), 'green_1': (0.60, -0.05),
            'green_2': (0.45, 0.20)}
     at = free_place('stacks', list(now), 'y', now, height=3)
-    assert at is not None and at[0] < 0.45      # not out at the far side, as before
+    assert at is not None and at[0] < 0.45      # the robot's side, not the far side
     assert free_place('tower', ['red_1'], 'y', now) != at     # other shapes: near the middle
 
 
 def test_stacks_without_a_height_make_one_tower_per_colour():
-    # Asked to sort into towers, the model left the height out, was told to give one, and asked
-    # again: the panel showed the build twice.
+    # A model that leaves the height out gets towers, not a refusal: asked again, it would
+    # announce the build twice.
     cubes = ['red_1', 'red_2', 'red_3', 'green_1', 'green_2']
     towers = expected('stacks', cubes, AT, 'y')
     assert {towers[c][2] for c in cubes} == {0, 1, 2}
@@ -137,8 +137,8 @@ def test_a_free_place_keeps_clear_of_the_shape_s_own_cubes_too_when_it_can():
 
 
 def test_a_pictures_cubes_wait_for_the_cells_beside_them_that_come_first():
-    # The tree whose bottom row went wrong: the cell of blue_4 came first in the order, but was
-    # laid last, between green_1, red_4 and red_3.
+    # A tree with a full bottom row: a cell first in the order must still wait for its
+    # neighbours, or it is laid last, squeezed between three of them.
     grid = ['...Y...', '..G.G..', '.R.Y.B.', 'GBRGRBG', '...R...']
     cells = drawing.parse(grid)
     order = drawing.order(cells)
@@ -151,7 +151,7 @@ def test_a_pictures_cubes_wait_for_the_cells_beside_them_that_come_first():
 
 
 def test_a_free_place_keeps_the_hand_s_body_clear_of_towers():
-    # A pyramid set 120 mm from a tower two cubes high: the hand's body knocked the tower over.
+    # A pyramid set 120 mm from a tower two cubes high would put the hand's body into it.
     now = {'blue_1': (0.38, 0.0, 0), 'blue_2': (0.38, 0.0, 1),
            'red_1': (0.62, -0.18, 0), 'red_2': (0.55, 0.15, 0), 'red_3': (0.62, 0.18, 0)}
     reds = ['red_1', 'red_2', 'red_3']
@@ -160,8 +160,8 @@ def test_a_free_place_keeps_the_hand_s_body_clear_of_towers():
 
 
 def test_towers_by_colour_stand_where_they_do_whatever_order_the_colours_come_in():
-    # Listed blue first, the blue tower's cell was where a red cube still stood: the towers went
-    # to the table's edge by the robot's base, and a grip there slipped.
+    # Listed blue first, the blue tower's cell is where a red cube still stands, and the towers
+    # would move to the table's edge by the robot's base, where grips slip.
     now = {'blue_1': (0.38, 0.15, 0), 'blue_2': (0.50, 0.0, 0), 'green_1': (0.45, 0.20, 0),
            'green_2': (0.60, -0.05, 0), 'red_1': (0.40, -0.15, 0), 'red_2': (0.55, 0.10, 0),
            'red_3': (0.62, -0.18, 0)}
@@ -182,9 +182,9 @@ def palette():
 
 
 def test_a_drawing_fits_between_the_palette_rows_with_the_hand_turned_clear_of_them():
-    # Kept 144 mm from every stacked cube, a tree seven cells wide found no place between the
-    # palette's rows, 0.5 m apart. Set down with the hand turned across the rows, its body
-    # misses them.
+    # The palette's rows are 0.5 m apart. A tree seven cells wide fits between them only with
+    # the hand turned across the rows, its body missing them; a fixed 144 mm from every
+    # stacked cube leaves it no place.
     now = palette()
     tree = ['...Y...', '..G.G..', '.G.R.G.', 'RYBBBYR', '...R...']
     cubes = shapes.drawing_cubes(tree, now)
@@ -193,7 +193,7 @@ def test_a_drawing_fits_between_the_palette_rows_with_the_hand_turned_clear_of_t
 
 def test_the_hand_body_clear_is_judged_on_the_yaw_each_cube_will_be_set_down_at():
     # The pyramid's second base cube, set beside the first, must be put down with the fingers
-    # across the row; that turns the body towards a tower 120 mm off, which it knocked over.
+    # across the row; that turns the body towards a tower 120 mm off, into its upper cube.
     now = {'blue_1': (0.38, 0.0, 0), 'blue_2': (0.38, 0.0, 1),
            'red_1': (0.62, -0.18, 0), 'red_2': (0.55, 0.15, 0), 'red_3': (0.62, 0.18, 0)}
     reds = ['red_1', 'red_2', 'red_3']

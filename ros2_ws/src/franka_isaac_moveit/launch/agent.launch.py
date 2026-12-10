@@ -1,5 +1,5 @@
 """
-Do what the user asks, in words: a local language model plans, the robot carries it out.
+Do what the user asks, in words: a language model plans, the robot carries it out.
 
 Needs Isaac Sim playing the scene from isaac/setup_scene.py, moveit.launch.py running, and
 credentials for the Anthropic API in the environment (agent.py): an `ant auth login` sign-in or

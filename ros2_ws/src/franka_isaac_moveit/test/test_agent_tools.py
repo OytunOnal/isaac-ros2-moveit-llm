@@ -17,7 +17,7 @@ def test_a_call_with_a_wrong_argument_comes_back_as_text():
 
 
 def test_an_error_in_the_robot_s_code_is_not_taken_for_a_wrong_call():
-    # Caught as a wrong call, a crash after the lift left the cube in the hand, and the model,
-    # told its call was not understood, went on as if nothing were held.
+    # A crash after the lift leaves the cube in the hand. Told its call was not understood, the
+    # model would go on as if nothing were held, so the error is raised instead.
     with pytest.raises(TypeError):
         agent.carry_out(Table(), 'move', {'cube': 'red_1', 'x': 0.5, 'y': 0.1})

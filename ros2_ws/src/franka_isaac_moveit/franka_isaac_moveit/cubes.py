@@ -5,6 +5,9 @@ Asks cube_finder to look (/look_request) and prints the answer: cubes seen now, 
 (out of sight, or covered), and unknown ones it knows lie under a cube it sees. It does not move
 the arm: a cube the arm hides now shows as remembered, at its last pose.
 
+Reads /cube_poses and /cube_poses_remembered, keeps the first message on each and ignores later
+ones.
+
     ros2 run franka_isaac_moveit cubes
 """
 import time
@@ -14,7 +17,7 @@ from rclpy.node import Node
 from std_msgs.msg import Empty
 from tf2_msgs.msg import TFMessage
 
-WAIT_S = 10.0
+WAIT_S = 10.0   # s to wait for cube_finder's answer; a new publisher takes a while to be heard
 
 
 def main():

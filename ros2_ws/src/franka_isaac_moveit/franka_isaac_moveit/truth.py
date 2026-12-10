@@ -4,6 +4,9 @@ Poses of things relative to panda_link0, the frame MoveIt plans in, kept as they
 Read from /isaac_truth_tf, they are where things really are in Isaac Sim (isaac/setup_scene.py),
 used to judge every result. Read from /cube_poses, they are where the camera sees the cubes
 (cube_finder.py), used to plan when pick_place runs with source:=camera.
+
+Reads TFMessage transforms from those topics and keeps only the ones whose parent frame is
+panda_link0; a transform in any other frame is ignored.
 """
 from dataclasses import dataclass
 import math
@@ -13,8 +16,8 @@ import rclpy
 from rclpy.node import Node
 from tf2_msgs.msg import TFMessage
 
-BASE = 'panda_link0'
-TOPIC = 'isaac_truth_tf'
+BASE = 'panda_link0'     # the only parent frame kept: MoveIt plans in it
+TOPIC = 'isaac_truth_tf'     # Isaac's ground truth, published by isaac/setup_scene.py
 
 
 @dataclass
@@ -70,8 +73,8 @@ class Truth:
         """
         Wait until Isaac has published every one of `frames`; return the ones still missing.
 
-        A new process can take about 20 s to discover Isaac's publishers over Zenoh, so 15 s at
-        times ran out with Isaac publishing.
+        A new process can take about 20 s to discover Isaac's publishers over Zenoh, hence the
+        60 s default.
         """
         end = time.monotonic() + timeout_s
         while time.monotonic() < end:

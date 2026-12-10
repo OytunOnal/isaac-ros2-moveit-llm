@@ -9,6 +9,10 @@ MoveIt executes through). MoveIt first checks each position for collisions. At e
   3. model: the hand pose ROS computes from those angles with its URDF (/tf) against the hand pose
      Isaac measures in its own scene (/isaac_truth_tf, see isaac/setup_scene.py).
 
+It reads /joint_states, /tf, and /isaac_truth_tf, keeping only the frames given in panda_link0
+from the last. It refuses to move the arm while MoveIt or the truth publisher is missing, or while
+any pose in POSES is in collision.
+
 Needs Isaac Sim playing the Franka MoveIt sample with the truth publisher, and
 `ros2 launch franka_isaac_moveit moveit.launch.py` running. In WSL, with
 RMW_IMPLEMENTATION=rmw_zenoh_cpp:
@@ -36,8 +40,8 @@ from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint
 
-ARM_JOINTS = [f'panda_joint{i}' for i in range(1, 8)]
-BASE, HAND = 'panda_link0', 'panda_hand'
+ARM_JOINTS = [f'panda_joint{i}' for i in range(1, 8)]   # the seven the arm controller drives
+BASE, HAND = 'panda_link0', 'panda_hand'    # the frames both ROS and Isaac publish the hand in
 # Spread over the workspace, inside the Panda's joint limits, hand well above the floor.
 POSES = [
     [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785],
@@ -49,8 +53,8 @@ POSES = [
     [0.8, 0.3, 0.6, -1.9, -0.6, 2.2, 0.3],
     [-0.3, -1.0, -0.5, -2.8, 0.4, 2.8, 1.5],
 ]
-MOVE_S = 4.0       # trajectory duration: slow enough that the arm does not overshoot
-SETTLE_S = 3.0     # wall-clock wait after success before measuring; Isaac runs at 0.3-0.8x
+MOVE_S = 4.0       # s, trajectory duration: slow enough that the arm does not overshoot
+SETTLE_S = 3.0     # s, wall-clock wait after success before measuring; Isaac runs at 0.3-0.8x
 
 
 @dataclass

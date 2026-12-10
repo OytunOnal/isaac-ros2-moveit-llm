@@ -1,9 +1,8 @@
 """
 Full 3D poses of the cubes in a colour and depth frame, tilted ones included.
 
-cube_finder.find_cubes takes a cube's top face to be level: true on the table, not in a heap in
-a bin, where cubes lean on each other and on the walls. Here every visible face is found as it
-is, then grouped into cubes:
+In a heap in a bin cubes lean on each other and on the walls, so no face can be taken to be
+level. Every visible face is found as it is, then grouped into cubes:
 
   1. every pixel becomes a 3D point in panda_link0, with a surface normal from its neighbours;
   2. in each cube colour, neighbouring pixels facing the same way make a face; a flat face of k
@@ -12,7 +11,9 @@ is, then grouped into cubes:
   4. a cube's axes are its faces' normals (one face only: its normal and the face's edges), and
      its centre lies half a cube behind each face, mid-face along the other axes.
 
-find_cubes_3d returns the cubes as Seen3d: centre, rotation, and how many faces showed.
+find_cubes_3d returns the cubes as Seen3d: centre, rotation, and how many faces showed. It reads
+a frame's colour, depth and camera pose; it ignores pixels outside HUES, faces smaller than
+MIN_FACE_PIXELS or seen past GRAZING_DEG, and cubes centred outside WORKSPACE.
 """
 from dataclasses import dataclass
 import math
@@ -20,9 +21,11 @@ import math
 import cv2
 import numpy as np
 
-CUBE_SIZE = 0.05
+CUBE_SIZE = 0.05            # m, as in isaac/setup_scene.py
 TABLE_TOP = -0.0014         # m in panda_link0, as in arm.py
+# OpenCV HSV floors (0-255) for a cube's colour: greyer or darker pixels are table and shadow.
 SATURATION, VALUE = 100, 60
+# OpenCV hue ranges (0-179) of the scene's cube colours; red wraps round 0.
 HUES = {'red': [(0, 10), (170, 179)], 'yellow': [(18, 34)], 'green': [(40, 85)],
         'blue': [(95, 130)]}
 SAME_FACE_DEG = 10          # neighbouring normals closer than this lie on one face
@@ -30,9 +33,9 @@ MIN_FACE_PIXELS = 60        # a face showing less is not used
 FACE_FLATNESS = 0.002       # m: points of a face lie this close to its plane
 RIGHT_ANGLE = 0.2           # |cos| between the normals of two faces of one cube, at most
 TOUCHING = 0.004            # m: faces of one cube come this close to each other, at their edge
-WORKSPACE = ((0.2, 0.8), (-0.4, 0.4), (0.0, 0.4))   # m, x, y and z of a cube's centre
-# Faces seen more edge-on than this are not used. In the saved frames real faces are seen at up
-# to 85.8 degrees; the depth's fall at a far top edge, at 1280 x 960, made 'faces' at 89.0.
+WORKSPACE = ((0.2, 0.8), (-0.4, 0.4), (0.0, 0.4))   # m, x, y and z bounds of a cube's centre
+# deg: faces seen more edge-on than this are not used. Real faces show at up to 85.8 degrees; the
+# depth's drop at a far top edge, at 1280 x 960, makes false 'faces' at 89.0.
 GRAZING_DEG = 87.5
 WHOLE = 0.8                 # share of a cube's side a face must span to count as whole there
 
@@ -83,9 +86,9 @@ def seen_square_enough(face, camera_position):
     """
     Return whether the camera sees `face` at less than GRAZING_DEG from its normal.
 
-    A face seen nearly edge-on has few, mixed pixels: at 1280 x 960, the far top edge of a cube
-    0.1 m from the camera's axis, where the depth falls to the table, showed as a 'face' 66 mm
-    long, 89 degrees to the view, and the cube grouped with it was thrown away.
+    A face seen nearly edge-on has few, mixed pixels: where the depth falls from a cube's far top
+    edge to the table, a false 'face' about 89 degrees to the view shows, and the cube it groups
+    with is thrown away.
     """
     towards = camera_position - face.centre
     return face.normal @ towards / np.linalg.norm(towards) >= math.cos(math.radians(GRAZING_DEG))
@@ -125,8 +128,8 @@ def split_faces(mask, points, normals, intrinsics, depth):
     """
     Return the faces in `mask`: connected pixels facing the same way, on one plane.
 
-    Worked on the mask's own pixels: over the whole image each round, at 1280 x 960 a look at
-    20 cubes spent 4 of its 6 s here.
+    Works on the mask's own pixels: over the whole image each round, at 1280 x 960 a look at
+    20 cubes would spend 4 of its 6 s here.
     """
     faces = []
     vs, us = np.nonzero(mask)                   # in the order mask indexing gives them
@@ -160,32 +163,28 @@ def planar_faces(pixels, points, normals, intrinsics, depth):
     pts = points[vs, us]
     centre = pts.mean(axis=0)
     _, _, vt = np.linalg.svd(pts - centre, full_matrices=False)
-    # Facing the camera, as a visible face does. Set to face up, a side face's normal pointed
-    # into its cube about half the time, and the cube came out a whole cube off.
+    # Facing the camera, as a visible face does: the fit's sign is arbitrary, and a normal into
+    # the cube puts its centre a whole cube off.
     normal = vt[2] if vt[2] @ normals[vs, us].mean(axis=0) >= 0 else -vt[2]
     if np.abs((pts - centre) @ normal).max() > FACE_FLATNESS * 3:
         return []
     area = len(pts) * (np.median(depth[vs, us]) / intrinsics[0, 0]) ** 2 / max(
         0.2, abs(normal @ np.array([0, 0, 1.0])))
     count = max(1, round(area / CUBE_SIZE ** 2))
-    # A side seen almost edge-on shows few pixels for its area. Two cubes of one colour in a
-    # tower showed their sides as one face 80 to 90 mm tall and 46 to 48 mm wide, 0.98 to 1.34
-    # cubes by area: counted as one, it grouped with the top cube's face and that cube went
-    # unseen. A face longer than one and a half cubes and long and narrow (over 1.6 times as long
-    # as wide) is split by its length; a tilted cube's face in a bin, 75 by 53 mm with a sliver
-    # of a neighbour, is not.
+    # A side seen almost edge-on shows few pixels for its area: two stacked cubes of one colour
+    # show one face 80 to 90 mm tall and 46 to 48 mm wide, 0.98 to 1.34 cubes by area. So a face
+    # over one and a half cubes long and over 1.6 times as long as wide is split by its length;
+    # a tilted cube's face in a bin, 75 by 53 mm with a sliver of a neighbour, is not.
     long_side, short_side = np.ptp((pts - centre) @ vt[:2].T, axis=0)
     if long_side > 1.5 * CUBE_SIZE and long_side > 1.6 * short_side:
         count = max(count, round(long_side / CUBE_SIZE))
     if count == 1:
         return [Face(normal, centre, pts, np.column_stack([us, vs]))]
     if abs(normal[2]) < RIGHT_ANGLE and abs(vt[0][2]) > 1 - RIGHT_ANGLE:
-        # A tower's side, its cubes lying flat: they meet every CUBE_SIZE above the table. Split
-        # by where its points bunched (k-means), a red tower's side three high, seen at 84
-        # degrees, was cut at 37 and 88 mm; faces of two levels grouped, and a fourth red cube
-        # showed between two others.
-        # Each piece is a whole cube's side from TABLE_TOP + k CUBE_SIZE up, though seen near
-        # edge-on its pixels by the edges were lost: 37 of its 50 mm showed at 640 x 480.
+        # A tower's side, its cubes lying flat: they meet every CUBE_SIZE above the table, so the
+        # side is cut there. Seen near edge-on its points bunch away from the seams, and k-means
+        # would cut them elsewhere. Each piece is a whole cube's side from TABLE_TOP + k CUBE_SIZE
+        # up, though its edge pixels are lost: 37 of 50 mm show at 640 x 480.
         level = np.floor((pts[:, 2] - TABLE_TOP) / CUBE_SIZE).astype(int)
         return [Face(normal, pts[level == k].mean(axis=0), pts[level == k],
                      np.column_stack([us, vs])[level == k],
@@ -204,9 +203,9 @@ def group_faces(faces):
     Group faces into cubes: touching, and every face of a group at right angles to the others.
 
     Touching pairs join closest first. A cube shows at most one face per axis, so two groups
-    that would hold faces facing the same way stay apart: in a heap, one cube's top touched a
-    neighbour's side, which touched the neighbour's top, tilted like the first's; joined, the
-    neighbour's top pulled the first cube's centre 27 mm off.
+    that would hold faces facing the same way stay apart: in a heap, a chain of touching faces
+    can run from one cube's top through a neighbour's side to the neighbour's top, and joined,
+    the second top pulls the first cube's centre off (27 mm in a measured heap).
     """
     pairs = sorted((gap, i, j) for i in range(len(faces)) for j in range(i + 1, len(faces))
                    if abs(faces[i].normal @ faces[j].normal) <= RIGHT_ANGLE
@@ -228,10 +227,10 @@ def edge_gap(a, b, reach=2):
     """
     Smallest 3D distance between faces a and b where they meet in the image, or inf.
 
-    Two faces of one cube meet along an edge: next to each other in the image and in space. A
-    sample of points far from the edge said they did not touch, and a top face and the strip of
-    side below it were taken for two cubes. Only the pixels of each within `reach` of the other
-    count: done pixel by pixel in Python, at 1280 x 960 a look at 20 cubes took 12 to 17 s.
+    Two faces of one cube meet along an edge: next to each other in the image and in space, so
+    only points near that edge tell whether they touch; points far from it would part a top face
+    from the strip of side below it. Only the pixels of each within `reach` of the other count,
+    found by dilation: pixel by pixel in Python, a look at 20 cubes at 1280 x 960 takes 12 to 17 s.
     """
     low = np.maximum(a.pixels.min(axis=0), b.pixels.min(axis=0)) - reach
     high = np.minimum(a.pixels.max(axis=0), b.pixels.max(axis=0)) + reach
@@ -274,7 +273,7 @@ def cube_from_faces(colour, faces):
     rotation = u @ vt               # the nearest orthonormal axes
     if np.linalg.det(rotation) < 0:
         # Three faces' normals can make a mirror image; a cube is the same with an axis flipped,
-        # and a mirror is no rotation: as a quaternion, a cube tilted 46.7 degrees read 20.1.
+        # and a mirror is no rotation: as a quaternion, a cube tilted 46.7 degrees reads 20.1.
         rotation[:, 2] *= -1
     centre = np.zeros(3)
     for k in range(3):
@@ -305,8 +304,8 @@ def ends(face):
     """
     Return the bottom and top of a tower side's piece, at its centre, as two points.
 
-    Projected on the cube's axes like its points are: an axis tilted 0.6 degrees from a face seen
-    near edge-on, taken with plain heights, put a cube 0.38 m out 3.8 mm too high.
+    Projected on the cube's axes like its points are: with plain heights, an axis tilted 0.6
+    degrees from a face seen near edge-on puts a cube 0.38 m out 3.8 mm too high.
     """
     return np.array([[*face.centre[:2], z] for z in face.heights])
 

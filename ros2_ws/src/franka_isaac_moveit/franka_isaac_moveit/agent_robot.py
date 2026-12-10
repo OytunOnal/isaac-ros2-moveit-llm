@@ -7,6 +7,10 @@ task; build plans and builds a shape (pick_place.build_shape). What goes back to
 the robot's own knowledge: done, or why its tree failed. Isaac's truth only goes into the record,
 results/agent_robot-<time>.jsonl, every task's steps with it.
 
+The boundary: this module reads the command (or a case of eval/agent_commands.yaml), the
+camera's colour image and the cube poses the robot believes. move refuses a cube see does not
+list; look refuses an image taken before the arm has been still FRESH_S.
+
 Run it through the launch file, which hands MoveIt's settings to this node:
 
     ros2 launch franka_isaac_moveit agent.launch.py command:="stack the red cubes"
@@ -39,8 +43,8 @@ from std_msgs.msg import Empty
 import yaml
 
 LOOK_S = 10.0       # s to wait for the camera's answer to a look
-FRESH_S = 1.0       # s after the arm stops before an image counts: one rendered after it left
-COLOURS = ('red', 'green', 'blue', 'yellow')
+FRESH_S = 1.0       # s after the arm stops before an image counts, so the arm is out of it
+COLOURS = ('red', 'green', 'blue', 'yellow')   # the cubes' colours: other names are not cubes
 
 
 class RobotTable:
@@ -142,8 +146,8 @@ class RobotTable:
                 self.last_picture = picture[:len(picture) - done]
                 return f'stopped by the user, {done} of {len(picture)} cubes put back'
             self.count += 1
-            # Taken from the top of a stack: back onto the cube now under that spot. Put on the
-            # table there, a cube came down on that cube, 48 mm up.
+            # Taken from the top of a stack: back onto the cube now under that spot, since a
+            # move to the table spot would set it down on that cube.
             below = [n for n, (x, y, level) in now_of(self.task).items()
                      if spot[2] and level == spot[2] - 1 and n != name
                      and math.dist((x, y), spot[:2]) < CUBE_SIZE / 2]

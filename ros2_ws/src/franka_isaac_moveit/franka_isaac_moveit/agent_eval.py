@@ -5,6 +5,10 @@ Measure the language model on commands, with a FakeTable: are the cubes left as 
 
 Each case starts from a fresh copy of its world; a case passes when every check holds on where
 the cubes end up. Writes results/agent-<time>.jsonl as it goes and a .md table at the end.
+
+The boundary: this module reads the cases YAML (its worlds and cases), an optional third
+argument of case labels to run, and the blind judge's answer. A check it does not know stops the
+run with a ValueError; the judge's answer is only searched for the case's words.
 """
 from dataclasses import asdict, dataclass
 import datetime
@@ -19,8 +23,8 @@ import anthropic
 from franka_isaac_moveit.agent import FakeTable, MODEL, run, USAGE
 import yaml
 
-SAME_SPOT = 0.010       # m: two positions this close are the same
-CUBE_SIZE = 0.05
+SAME_SPOT = 0.010       # m: two positions this close are the same, a fifth of a cube's edge
+CUBE_SIZE = 0.05        # m, a cube's edge, as on agent.FakeTable
 
 
 @dataclass

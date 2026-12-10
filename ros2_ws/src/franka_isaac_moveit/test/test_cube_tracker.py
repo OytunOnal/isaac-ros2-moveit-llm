@@ -2,8 +2,8 @@
 from franka_isaac_moveit.cube_finder import Seen
 from franka_isaac_moveit.cube_tracker import Tracker
 
-Z = 0.0236      # a cube on the table
-UP = 0.05       # one cube higher
+Z = 0.0236      # metres: a cube's centre on the table
+UP = 0.05       # metres: one cube higher
 
 
 def seen(colour, x, y, level=0):
@@ -31,7 +31,7 @@ def test_a_moved_cube_keeps_its_name():
     assert moved['red_1'][1:3] == (0.35, 0.0) and 'red_3' not in moved
 
 
-# Seen in Isaac: red_2 was put down while the arm hid red_1, and red_1's name went to red_2.
+# The arm often hides a cube of the colour it puts down: the reported move tells them apart.
 def test_a_reported_move_keeps_names_while_another_cube_of_its_colour_is_hidden():
     tracker = Tracker()
     tracker.update([seen('red', 0.35, -0.2), seen('red', 0.5, 0.0)])
@@ -105,8 +105,8 @@ def test_a_reset_forgets_every_cube_and_names_start_again():
 
 
 def test_a_cube_remembered_inside_cubes_seen_is_forgotten():
-    # A red tower's side, split where its points bunched, gave a red cube 47 mm up between the
-    # two seen; never seen again, it was kept, and the robot found its next cube boxed in by it.
+    # A red tower's side split where its points bunch gives a red cube 47 mm up between the two
+    # seen. Kept, a cube never seen again would box in the robot's next cube.
     tracker = Tracker()
     ghost = Seen('red', 0.38, -0.153, 0.0473, 0.0, 345, 0)
     tracker.update([seen('red', 0.38, -0.153), seen('red', 0.38, -0.153, 1), ghost])

@@ -2,18 +2,24 @@
 Pick cubes up and put them down elsewhere, then check in Isaac where they really ended up.
 
 A task moves a cube to a spot on the table (to: [x, y]) or onto another cube (onto: name). The
-cubes' positions come from Isaac's ground truth for now (the camera comes later). Every task is
-judged against that truth and written to results/pick_place-<time>.jsonl the moment it ends, with
-a summary in the matching .md. Run it through the launch file, which hands MoveIt's settings to
-this node:
+robot plans from the camera's cube poses (--source camera) or from Isaac's ground truth (--source
+truth). Every task is judged against Isaac's truth and written to results/pick_place-<time>.jsonl
+the moment it ends, with a summary in the matching .md. Run it through the launch file, which
+hands MoveIt's settings to this node:
 
     ros2 launch franka_isaac_moveit pick_place.launch.py tasks:=eval/pick_place.yaml
     ros2 launch franka_isaac_moveit pick_place.launch.py cube:=red_1 x:=0.35 y:=-0.05
     ros2 launch franka_isaac_moveit pick_place.launch.py shape:=tower cubes:=red_1,blue_1
 
-A shape (shapes.py) is planned from what the robot sees once the arm is out of the way, built
-task by task, stopped at the first task that fails, and judged as a whole: is there a cube of the
+A shape (shapes.py) is planned from what the robot sees with the arm out of the way, built task
+by task, stopped at the first task that fails, and judged as a whole: is there a cube of the
 right colour at every spot of the shape, by Isaac's truth.
+
+Boundary: reads the command line, a YAML task list (--tasks), Isaac's truth on /isaac_truth_tf,
+and the camera's cube_poses and cube_poses_remembered. A task entry with a key Task lacks is
+refused. With no true pose of the hand, or of a named cube when planning from the truth, the node
+exits. A cube to move that the camera does not see fails its task; a shape with a cube unseen or
+out of the arm's reach is not built.
 """
 import argparse
 from dataclasses import asdict, dataclass
@@ -45,9 +51,8 @@ import yaml
 
 CUBE_SIZE = 0.05        # m, as in isaac/setup_scene.py
 # m from panda_hand to the fingertips: the fingers' collision shapes in Isaac end 112.4 mm below
-# the hand, as the URDF's do (finger joint 58.4 mm + finger 53.8 mm). Taken as 128 mm, every grip
-# held a cube by its top 19 mm, not from 15 mm over its bottom: the middle cube of a tower by the
-# robot's base tipped over its bottom edge as the fingers closed, 4 of 5 times.
+# the hand, as the URDF's do (finger joint 58.4 mm + finger 53.8 mm). A longer value grips a cube
+# higher up, and a tower's middle cube tips over its bottom edge as the fingers close.
 FINGERTIP = 0.1124
 TIP_CLEARANCE = 0.015   # m between the fingertips and the cube's bottom when gripping
 # m from panda_hand down to a gripped cube's centre, gripped flat or tilted (tilted.grips)
@@ -57,26 +62,28 @@ RELEASE = 0.0           # m above where the cube would rest when the fingers ope
 # m: a picture's cube seen further than this from its cell is put down again (build_shape);
 # placing is good to 1.5 mm and the camera to 1.6 mm.
 PLACED_OFF = 0.005
-PUSHED = 0.002          # m: a cube seen further than this from where it was put has moved
-CARRY_CLEAR = 0.02      # m between a held cube's bottom and the tallest other cube's top
-SETTLE_S = 1.0          # wall-clock wait for a released cube to come to rest
+# m: a cube seen further than this from where it was put has moved; above the camera's error
+PUSHED = 0.002
+# m between a held cube's bottom and the tallest other cube's top: the planner misses a touch of
+# a few mm
+CARRY_CLEAR = 0.02
+SETTLE_S = 1.0          # s of wall-clock time for a released cube to come to rest
 PLACED_XY = 0.01        # m: a cube this close to its target counts as placed
 PLACED_Z = CUBE_SIZE / 4  # m: further off in height, it is tilted or not resting where it should
 BASE_MOVED = 0.005      # m: stacking fails if the cube underneath was pushed further than this
 LIFTED_Z = 0.05         # m: the cube must rise at least this far with the hand to count as held
 # m per finger: holding a cube, each finger rests on a face, 25.5 to 26.1 mm out (measured); with
-# nothing between them they close on to their target, 15 mm (see Arm.close_fingers). Open for a
-# grip they are 31 mm out, 29 mm on the way there: up to 30 mm, an empty hand at 28.7 mm was taken
-# for one holding a cube, and the robot set nothing down on a free spot.
+# nothing between them they close on to their target, 15 mm (see Arm.close_fingers). Opening for
+# a grip they pass 28.7 mm on the way to 31 mm, so the upper bound stays below that.
 HOLDING = (CUBE_SIZE / 2 - 0.005, CUBE_SIZE / 2 + 0.0025)
 # m: a squeezed grip may cut this far into a cube beside it (a brush, within placing error); a
-# deeper one lands a finger on the cube. Tried at 5 mm: a finger 4.1 mm onto a cube's edge did
-# not push it aside, and the descent was aborted 24 mm short.
+# finger cutting 4 mm lands on the cube's edge without pushing it aside, and the descent stops.
 MAX_CUT = 0.002
 CLEAR_Z = 0.30          # m: panda_hand this high is clear of cubes three high
-HAND_FRAME = 'panda_hand'
+HAND_FRAME = 'panda_hand'   # the frame the hand's heights and yaws are given in
+# their true poses show each finger's way out from the hand (snapshot)
 FINGER_FRAMES = ('panda_leftfinger', 'panda_rightfinger')
-CAMERA_FRAME = 'overhead_camera'
+CAMERA_FRAME = 'overhead_camera'    # published among the cube poses, never a cube
 NONE = 'none'           # an unset argument: launch drops empty strings from the command line
 
 
@@ -141,8 +148,8 @@ class PickPlace:
         """
         Give MoveIt the table and every cube where the robot believes they are; count them.
 
-        It once took only names ending in _cube, and after the cubes were renamed red_1... MoveIt
-        planned without any of them as obstacles, unnoticed: the count goes into the record.
+        Every frame but the camera's, the bin's and the robot's own is a cube, whatever its name.
+        The count goes into the record, so a scene planned without its cubes shows there.
         """
         self.arm.add_table()
         fixture = self.truth.poses().get('bin')
@@ -173,13 +180,13 @@ class PickPlace:
         """
         Where the cube and the hand truly are (Isaac), in mm, for every step record.
 
-        One wait for Isaac's messages, for the hand; the rest came in the same messages. A wait
-        per frame (0.3 s each) spent 0.6 s of every step on its record.
+        Only the hand is waited for: the other frames come in the same messages, and a wait per
+        frame would cost 0.3 s each on every step's record.
         """
         hand = self.truth.pose(HAND_FRAME)
         facts = {'hand_mm': [round(v * 1000, 1) for v in (hand.x, hand.y, hand.z)]}
-        # Each finger's way out from the hand's middle: a cube pushed 15 mm aside while gripped,
-        # the gripper never answering, left no trace of which finger met it first.
+        # Each finger's way out from the hand's middle: shows which finger met a cube first when a
+        # grip pushes it aside.
         if hand.turn is not None and all(self.truth.has(f) for f in FINGER_FRAMES):
             out = rotation(hand.turn)[:, 1]
             facts['finger_out_mm'] = [
@@ -188,7 +195,7 @@ class PickPlace:
         if name:
             cube = self.truth.latest(name)
             # How it lies, too: a cube turned in the fingers (tilted, or not square to the hand)
-            # showed only as a shift of its centre, after it was let go.
+            # otherwise shows only as a shift of its centre once let go.
             facts = {'cube_mm': [round(v * 1000, 1) for v in (cube.x, cube.y, cube.z)],
                      'cube_tilt_deg': round(tilt_deg(cube.turn), 1),
                      'cube_to_hand_deg': round(math.degrees(fold(
@@ -356,8 +363,8 @@ class Moves:
         Return every cube the robot knows: where it believes it is and where Isaac has it.
 
         Each as [x, y, z in mm, yaw in degrees within 45, tilt in degrees], seen then true, with
-        Isaac's name. A grip is squared to the yaw the camera saw: one seen a few degrees off is
-        gripped across. A cube seen tilted 4 degrees, flat in Isaac, was gripped the tilted way.
+        Isaac's name. A grip squares to what the camera saw: a yaw seen a few degrees off grips
+        across, and a tilt seen where Isaac has none grips the tilted way.
         """
         def row(pose):
             return [*(round(v * 1000, 1) for v in (pose.x, pose.y, pose.z)),
@@ -424,9 +431,8 @@ class Moves:
         """
         No room was made: grip it brushing the cubes beside it, not landing on one.
 
-        Twice a finger came down on top of a cube beside the one squeezed for, and the descent
-        was aborted with the hand low among the cubes; a grip that would cut into a cube is not
-        tried.
+        A finger landing on a neighbour aborts the descent with the hand low among the cubes, so
+        a grip cutting deeper than MAX_CUT into one is not tried.
         """
         cube = self.seen.pose(self.name)
         yaw, names = self.ranked_grips(cube)[0]
@@ -457,8 +463,8 @@ class Moves:
             raise RuntimeError(f'no free spot on the table to set {top} down')
         job = Task(f'{self.job.label}>{top}', top, to=[round(v, 3) for v in spot])
         steps = Steps(job.label, lambda: self.task.snapshot(moves.truth_cube))
-        # The cube moved away makes no room for itself: making room for blue_3 moved green_3
-        # aside, whose own room needed blue_3 moved aside, and so on, looking and never moving.
+        # The cube moved away makes no room for itself: two cubes boxing each other in would each
+        # move the other aside, looking and never moving.
         moves = Moves(self.task, job, aside=False)
         tree = task_tree(moves, steps)
         run_tree(tree)
@@ -523,8 +529,8 @@ class Moves:
         """
         Go above (x, y), to `above` or APPROACH over `down_to`, with the first of `yaws` it can.
 
-        At (0.49, -0.23) a hand turned 90 degrees found no posture at all, square it did: a yaw
-        that cannot be planned is passed over, as nothing has moved yet. Return it and the facts.
+        One yaw may have no posture where another has: a yaw that cannot be planned is passed
+        over, as nothing has moved yet. Return it and the facts.
         """
         why = []
         for yaw in yaws:
@@ -564,9 +570,8 @@ class Moves:
         Return the hand's height to carry the cube at: APPROACH above `base_z`, or higher.
 
         High enough that the held cube's bottom clears the top of every other cube by CARRY_CLEAR.
-        At APPROACH alone, a cube picked from between two stacks two cubes high hung 2 mm below
-        their tops, and the carry, the planner's checks missing so small a touch, knocked the
-        top cube off one of them.
+        The planner's checks miss a touch of a few mm, so a cube carried just at its neighbours'
+        tops knocks the top one off.
         """
         tops = [p.z + CUBE_SIZE / 2 for n, p in self.task.cubes().items() if n != self.name]
         clear = max(tops, default=TABLE_TOP) + CARRY_CLEAR + CUBE_SIZE / 2 + HAND_OVER_CENTRE
@@ -618,9 +623,8 @@ class Moves:
         """
         Put the held cube back where it was picked from: free a moment ago, and within reach.
 
-        It used to go straight down to the table from wherever the hand was; right after a lift
-        that was onto the tower the cube had come off, which the controller aborted after
-        pushing the cube off the tower.
+        Straight down from where the hand is would, right after a lift, land on the tower the
+        cube came off and push it off.
         """
         if self.cube is None:
             return self.set_down_free()
@@ -664,8 +668,8 @@ class Moves:
         """
         Go to ready, first straight out from among the cubes.
 
-        Left low with a finger on a cube, the arm was in collision in MoveIt's scene, and no
-        path to ready was planned from there: the robot stayed stuck.
+        A hand left low with a finger on a cube is in collision in MoveIt's scene, and no path
+        to ready plans from there.
         """
         stuck = {}
         try:
@@ -713,14 +717,14 @@ def plan_shape(task: PickPlace, args):
             task.seen.refresh()
         else:
             hidden = task.seen.wait_since(args.cubes.split(','), cleared)
-            if hidden:  # a plan of tasks needs no poses but the bases': it went on seeing nothing
+            if hidden:  # the plan reads only the bases' poses and would go on with none seen
                 raise ShapeError(f'the camera does not see {", ".join(hidden)}')
     now = now_of(task)
     if args.shape == 'stacks':                  # each colour's tower on its cubes' side
         args.cubes = ','.join(by_side(args.cubes.split(','), now, args.along))
     grid = getattr(args, 'grid', None)
-    # A cube the arm cannot reach is found now, not at its task with the shape half built: one
-    # dropped 0.27 m from the base had no posture where the line down to it starts.
+    # A cube the arm cannot reach is found now, not at its task with the shape half built. Reach
+    # is checked where the line down to the cube starts.
     start = FINGERTIP + TIP_CLEARANCE - CUBE_SIZE / 2 + APPROACH
     unreachable = set()
     for _ in range(4):
@@ -788,10 +792,9 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
         results.append(task.run(job))
         record(results[-1])
         # A picture's cubes are 1 mm apart, less than the camera's and the placing's errors
-        # together: a cube lowered beside another caught its edge, turned between the fingers
-        # and fell 33 mm off when let go, and the tree, its moves all done, counted it placed.
-        # So the camera checks each one; one that is off, or would not go down, goes again a
-        # millimetre further from its neighbours each time.
+        # together: a cube lowered beside another can catch its edge and fall off when let go,
+        # with every move of its tree done. So the camera checks each one; one that is off, or
+        # would not go down, goes again a millimetre further from its neighbours each time.
         extra, misplaced = 0, ''
         while grid and (not results[-1].error or results[-1].failed_at == 'lower'):
             off = None if results[-1].error else seen_off(task, job.cube, job.to)
@@ -833,8 +836,8 @@ def placed_now(task, final, done, laid):
     Return (grid spot, where it is now) of every cube of the shape put down.
 
     Where it is now: where the robot put it (`laid`; placing is good to 0.2 mm), unless the camera
-    sees it more than PUSHED from there, moved since. The camera alone was 1.1 to 1.3 mm off for a
-    cube 1 mm from another, and the next cube, set by it, came down on that one.
+    sees it more than PUSHED from there, moved since. The camera alone is 1.1 to 1.3 mm off, more
+    than the 1 mm gap, and a cube set by it comes down on its neighbour.
     """
     poses = task.cubes()
     now = []
@@ -880,9 +883,7 @@ def next_job(task, jobs, waits, done):
     Return the next task of a shape: the first ready one whose cube has room to be gripped.
 
     Ready: its cube waits for no cube still to be moved. With none to grip freely, the first.
-
-    In a fixed order, a cube boxed in by cubes of the shape still to come was tried first, and
-    making room for it failed where taking those cubes first would have made it.
+    A cube boxed in by cubes of the shape still to come waits: taking those first leaves it room.
     """
     ready = [j for j in jobs if waits.get(j.cube, set()) <= done] or jobs
     for job in ready:
@@ -982,7 +983,7 @@ def main():
     until = args.until if args.until != NONE else ''
     task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), truth, until, seen)
     jobs = load_tasks(args) if args.shape == NONE else []      # a shape's: once it is seen
-    # A fixed 2 s wait at times ended before the first truth message came (KeyError: 'red_cube').
+    # Wait for the truth's first message, not a fixed time, which can end before it comes.
     # With the camera, the cubes are waited for in `look`, once the arm is out of the way: the
     # last task leaves the hand over the cube it put down, hiding it and those around it.
     cubes = {job.cube for job in jobs} | {base for job in jobs for base in job.bases()}
@@ -992,7 +993,7 @@ def main():
     if missing:
         print(f'no true pose of {", ".join(missing)} on /isaac_truth_tf: is Isaac playing, and '
               f'has isaac/setup_scene.py run?', flush=True)
-        os._exit(1)        # not SystemExit: the MoveItPy crash on teardown swallowed its message
+        os._exit(1)        # not SystemExit: the MoveItPy crash on teardown swallows its message
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f'pick_place-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'

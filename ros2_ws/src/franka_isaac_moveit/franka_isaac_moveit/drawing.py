@@ -6,6 +6,11 @@ do and works out how to lay it. The grid is rows of letters as the user sees the
 side: R red, G green, B blue, Y yellow, '.' empty. The first row is the far side from the user
 (near the robot), the first column the user's left.
 
+The grid is the one outside input. parse() refuses an empty picture, one larger than MAX_ROWS by
+MAX_COLS, a letter outside R, G, B, Y and '.', and a picture with no cubes; order() refuses a
+filled 2 x 2 block and a picture with no order that leaves the fingers room; assign() refuses a
+colour short of cubes. Each refusal is a DrawingError worded for the model to redraw.
+
 Laying it: the open fingers come down on either side of a cube along one axis, so a cube cannot
 go down between two cubes already down on different axes (one beside it, one above or below
 it). Every 2 x 2 block of filled cells has a last cube in that position, whatever the order, so
@@ -15,16 +20,17 @@ Diagonal neighbours do not matter: they stand clear of the fingers.
 """
 import math
 
-CUBE_SIZE = 0.05
+CUBE_SIZE = 0.05                    # m: the edge of every cube in the scene
 STEP = CUBE_SIZE + 0.001            # m between cell centres, as shapes.STEP
-# A cube that will not go down into its cell (once it came down on a neighbour placed a little
-# off, 36 mm up) is tried again NUDGE m further from its neighbours each time, up to NUDGE_TRIES.
+# A cube that will not go down into its cell (a neighbour set a little off holds it up) is tried
+# again NUDGE m further from its neighbours each time, up to NUDGE_TRIES times: steps of the 1 mm
+# gap between cells, at most 5 mm off the grid.
 NUDGE = 0.001
-NUDGE_TRIES = 5
-COLOURS = {'R': 'red', 'G': 'green', 'B': 'blue', 'Y': 'yellow'}
-EMPTY = '.'
+NUDGE_TRIES = 5     # up to 5 mm off the grid, see above
+COLOURS = {'R': 'red', 'G': 'green', 'B': 'blue', 'Y': 'yellow'}   # the scene's cube colours
+EMPTY = '.'                         # the letter for an empty cell
 MAX_ROWS, MAX_COLS = 6, 7           # what fits between the cubes kept along the table's sides
-SEARCH_LIMIT = 20000                # orders tried before giving up
+SEARCH_LIMIT = 20000                # orders tried, so a picture with no order fails fast
 
 
 class DrawingError(ValueError):
@@ -114,8 +120,8 @@ def beside(cell, placed):
     `placed` lists (cell, now) of the cubes already down: their grid spot and where the camera
     sees them. Each neighbour next to `cell` (one step along a row or column) says the cube goes
     at its own place plus the grid's step between them; the cube goes at the middle of what
-    they say. With none next to it, at `cell`. A neighbour pushed 1.3 mm by a later pick left
-    a cube set at its grid spot overlapping it, where the 1 mm gap should have been.
+    they say. With none next to it, at `cell`. A later pick can push a cube more than the 1 mm
+    gap, so a cube set at its bare grid spot can overlap a neighbour.
     """
     said = [(now[0] + cell[0] - at[0], now[1] + cell[1] - at[1]) for at, now in placed
             if abs(math.dist(at[:2], cell[:2]) - STEP) < STEP / 4]

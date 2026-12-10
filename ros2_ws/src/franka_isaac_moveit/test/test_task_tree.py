@@ -4,6 +4,7 @@ from franka_isaac_moveit.task_tree import MAX_ASIDE, MAX_UNCOVER, run as run_tre
 from py_trees.common import Status
 import pytest
 
+# Every step of a pick with nothing in the way, in the order the tree runs them.
 DONE = ['look', 'clear?', 'room?', 'open', 'approach', 'descend', 'grip', 'lift', 'holding?',
         'carry', 'lower', 'release', 'withdraw']
 

@@ -2,8 +2,8 @@
 Save the viewport as a PNG without leaving the simulation paused.
 
 Isaac's capture helper (isaacsim.test.utils, used by the isaac-sim-remote skill's
-viewport_screenshot.py) pauses the timeline and leaves it paused; the ROS side then stopped
-getting /clock and the true poses, and the next task failed. This resumes it.
+viewport_screenshot.py) pauses the timeline and leaves it paused, which stops /clock and the
+true poses for the ROS side. This resumes it.
 
     python isaacsim_send.py --file isaac/screenshot.py --arg output_path=C:/path/shot.png
 """
@@ -20,7 +20,7 @@ if not app_utils.is_extension_enabled('isaacsim.test.utils'):
     await app_utils.update_app_async(steps=5)
 from isaacsim.test.utils.image_capture import capture_viewport_screenshot_async  # noqa: E402
 await capture_viewport_screenshot_async(output_path)                          # noqa: F821
-# The pause lands a few frames after the capture returns: resuming at once was undone.
+# The pause lands a few frames after the capture returns, and would undo a Play sent at once.
 await app_utils.update_app_async(steps=10)
 if was_playing:
     timeline.play()

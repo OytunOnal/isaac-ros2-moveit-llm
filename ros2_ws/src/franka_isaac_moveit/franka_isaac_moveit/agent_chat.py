@@ -13,6 +13,11 @@ Unlike agent_robot.py (one command, then the process ends), the conversation is 
 knows what was said and done before ("now put it back"). Stop takes effect between two cubes:
 the cube in the gripper is set down first. Every command goes to results/agent_chat-<time>.jsonl.
 
+The boundary: this node reads agent/command and agent/stop, and the cube poses the robot
+believes (Truth). Any text on agent/command goes to the model as a command; commands are taken
+one at a time, and one sent while the robot is busy waits its turn. A stop is read only while a
+command runs; one sent while idle is dropped when the next command starts.
+
     ros2 launch franka_isaac_moveit chat.launch.py
 """
 from dataclasses import asdict
@@ -34,7 +39,8 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Empty, String
 
-STATE_S = 2.0       # s between two idle/busy messages: the panel shows whether anyone listens
+STATE_S = 2.0       # s between two idle/busy messages, well under the panel's 6 s OFFLINE_S
+# How the status line names each build shape for the user.
 SHAPE_WORDS = {'row': 'a row', 'tower': 'a tower', 'pyramid': 'a pyramid',
                'sort': 'rows by colour', 'stacks': 'towers by colour'}
 
@@ -101,9 +107,8 @@ def main():
     truth.wait_for({'panda_hand'})
     history = []
     say(status_pub, 'ready')
-    # Said every STATE_S from a thread of its own: said from this loop, it went quiet for the
-    # whole of a command (the loop waits on it), and the panel showed the robot offline while
-    # it built a pyramid.
+    # Said every STATE_S from a thread of its own: this loop waits on a command for its whole
+    # length, and the panel shows the robot offline after 6 s of silence.
     state = {'now': 'idle'}
 
     def tell_state():
@@ -129,7 +134,7 @@ def main():
                 log=lambda line: None)
         except Exception as error:      # an API or robot error: say it, keep the conversation
             traceback.print_exc()       # where it came from, for the log: the message alone
-            answer, calls = f'something went wrong: {error}', []    # ('NoneType'...) was not
+            answer, calls = f'something went wrong: {error}', []    # ('NoneType'...) does not say
             agent.close_open_calls(history, f'an error: {error}')
         try:
             task.arm.move_ready()       # out of the camera's view, the next command from ready

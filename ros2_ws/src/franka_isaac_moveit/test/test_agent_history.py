@@ -117,8 +117,8 @@ class Drawer:
 
 
 def test_a_drawing_is_announced_once_the_plan_passes_not_for_each_try():
-    # The panel showed "drawing a picture of 14 cubes" three times: two tries had been refused
-    # before the robot moved.
+    # A try the plan refuses is not announced: the panel lists what the robot does, not what the
+    # model tried.
     client = ScriptedClient([[tool_use('a', 'draw', picture=['GGGGG'])],
                              [tool_use('b', 'draw', picture=['GGR'])], [text('Done.')]])
     told = []
