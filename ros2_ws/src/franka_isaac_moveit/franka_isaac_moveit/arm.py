@@ -22,29 +22,21 @@ line is refused, as is a gripper goal the controller rejects or leaves unanswere
 """
 import copy
 import math
-import random
 import time
 from types import SimpleNamespace
 
-from control_msgs.action import ParallelGripperCommand
+from franka_isaac_moveit.gripper import Gripper
+from franka_isaac_moveit.panda import ARM_GROUP, BASE, FINGER_JOINT, FINGERS, HAND, READY
+from franka_isaac_moveit.postures import Postures
+from franka_isaac_moveit.straight_lines import StraightLines
 from franka_isaac_moveit.tilted import quaternion
 from geometry_msgs.msg import Pose, PoseStamped
-from moveit.core.collision_detection import CollisionRequest, CollisionResult
-from moveit.core.robot_state import RobotState, robotStateToRobotStateMsg
-from moveit.core.robot_trajectory import RobotTrajectory
 from moveit.planning import MoveItPy, PlanRequestParameters
 from moveit_msgs.msg import AttachedCollisionObject, CollisionObject
-from moveit_msgs.srv import GetCartesianPath
-import rclpy
-from rclpy.action import ActionClient
 from rclpy.node import Node
 from shape_msgs.msg import SolidPrimitive
 
-BASE, HAND = 'panda_link0', 'panda_hand'     # MoveIt's planning frame and the hand link it moves
-FINGERS = ['panda_leftfinger', 'panda_rightfinger']     # links that may touch a cube
-FINGER_JOINT = 'panda_finger_joint1'    # the gripper controller's one commanded joint
 FINGER_OPEN = 0.04      # m per finger: the gripper opens to 0.08
-GRIP_EFFORT = 20.0      # N; ample for a 0.1 kg cube at friction 1.0, below Franka's 70 N
 # How far inside the object's faces the fingers aim. At the finger drives' 400 N/m that is 4 N a
 # finger, 8 N of hold at friction 1 for a 1 N cube. It stays short of the drives' 7.2 N limit so a
 # sideways shift raises one finger's force, lowers the other's, and is pushed back; at the limit
@@ -65,32 +57,9 @@ TABLE_CENTER = (0.64, 0.0, TABLE_TOP - TABLE_SIZE[2] / 2)   # m, the box's centr
 # known from calibration, like the camera's.
 BIN_SIZE = (0.24, 0.20, 0.05, 0.01)
 BASE_LINK = 'panda_link0'   # the robot link the table may touch
-ARM_GROUP = 'panda_arm'     # the SRDF's planning group for the seven arm joints
-READY = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]   # the SRDF's "ready" posture, rad
-IK_TIMEOUT_S = 0.5      # s per IK solve; IK_ATTEMPTS of them bound a posture search to 8 s
-# Inverse kinematics returns the first posture it finds, which can be far from the seed: a posture
-# with joint 3 0.065 rad from its limit runs that joint into its limit on the straight move down.
-# So it is solved several times and the posture nearest the seed wins, among those clear of every
-# joint limit.
-IK_ATTEMPTS = 16
-SEED_SPREAD_RAD = 0.4   # spread of the seeds around the first one, per joint
-SAME_POSTURE_RAD = 0.05  # IK answers closer than this in every joint are the same posture
-# A posture further than this in any joint from where IK started (READY, or the current posture
-# for a vertical move) is not used: reaching one far from READY swings the arm through the table.
-MAX_FROM_SEED_RAD = 1.5
-LIMIT_MARGIN = 0.2      # rad a posture keeps from every joint limit, so a line from it has room
 # A vertical move whose planned path strays further than this from the line is not made: a PTP
 # path strays 19 mm near the base, enough to knock the cube it reaches for.
 MAX_STRAY_MM = 5.0
-# Straight lines: a waypoint every 5 mm; a joint moving more than 0.1 rad between two of them means
-# the IK solution jumped, and the line is refused.
-LINE_STEP_M = 0.005
-LINE_JUMP_RAD = 0.1     # rad: an IK jump between two waypoints, see above
-# Velocity and acceleration scaling of straight lines: full speed. Swept from 0.1 to 1.0 with three
-# tasks each, every task was placed within 0.2 mm, and the hand strayed sideways from the vertical
-# at most 0.4 mm at 0.1 and 2.3 mm at 1.0 (the open fingers clear a cube by 15 mm a side). Beyond
-# 0.7 a task gets no faster: the per-move overhead dominates.
-LINE_SPEED = 1.0
 READY_TRIES = 5         # plans to ready, a second apart, while the first joint states arrive
 UNSTICK_RISE = 0.08    # m straight up before planning to ready again, when no plan could start
 
@@ -107,9 +76,9 @@ class Arm:
         self.arm = moveit.get_planning_component(ARM_GROUP)
         self.scene = moveit.get_planning_scene_monitor()
         self.joint_space = PlanRequestParameters(moveit, 'joint_space')
-        self.cartesian = node.create_client(GetCartesianPath, '/compute_cartesian_path')
-        self.gripper = ActionClient(
-            node, ParallelGripperCommand, '/panda_hand_controller/gripper_cmd')
+        self.lines = StraightLines(node, moveit, self.scene)
+        self.gripper = Gripper(node)
+        self.postures = Postures(moveit, self.scene, self.finger_position)
 
     # ------------------------------------------------------------- motion
     def move_hand(self, x, y, z, yaw=0.0, linear=False, then_down_to=None):
@@ -150,14 +119,14 @@ class Arm:
         facts = {'planner': planner,
                  'path_off_mm': stray(plan.trajectory, (p.x, p.y, p.z), line)} if linear else {}
         facts['planned_s'] = round(plan.trajectory.duration, 1)
-        facts['swing_rad'] = round(self.swing(end_joints(plan.trajectory)), 2)
+        facts['swing_rad'] = round(self.postures.swing(end_joints(plan.trajectory)), 2)
         if tried:
             facts['postures_tried'] = tried
         if linear and facts['path_off_mm'] > MAX_STRAY_MM:
             raise NoPlan(f'planned {planner} path strays {facts["path_off_mm"]} mm from the '
                          f'straight line, more than {MAX_STRAY_MM}')
         goal_joints = end_joints(plan.trajectory)
-        facts['limit_margin_rad'] = round(self.limit_margin(goal_joints), 2)
+        facts['limit_margin_rad'] = round(self.postures.limit_margin(goal_joints), 2)
         facts['plan_s'] = round(time.monotonic() - started, 1)
         return self.execute(plan.trajectory, goal_joints, goal.pose, facts)
 
@@ -170,49 +139,12 @@ class Arm:
         """Plan a straight line to `goal`, or else a joint-space move to the nearest posture."""
         with self.scene.read_only() as scene:
             start = copy.copy(scene.current_state)
-        line = self.straight_line(start, goal, avoid_collisions)
+        line = self.lines.plan(start, goal, avoid_collisions)
         if line is not None:
             return SimpleNamespace(trajectory=line), 'cartesian'
         if avoid_collisions:            # a joint-space move would not keep to the checked line
             return None, ''
         return self.plan_to(self.posture_for(goal, near_current=True), self.joint_space), 'PTP'
-
-    def straight_line(self, start, goal, avoid_collisions=False):
-        """
-        Return a timed straight-line trajectory from `start` to `goal`, or None.
-
-        With `avoid_collisions`, None if any point of it touches what is in MoveIt's scene. That
-        is checked here, not by the service: the cubes and the bin's walls are in this node's
-        scene (MoveItPy's), and move_group's own scene, which the service checks, has none of
-        them.
-        """
-        request = GetCartesianPath.Request(
-            group_name=ARM_GROUP, link_name=HAND, waypoints=[goal.pose], max_step=LINE_STEP_M,
-            revolute_jump_threshold=LINE_JUMP_RAD, avoid_collisions=False,
-            max_velocity_scaling_factor=LINE_SPEED, max_acceleration_scaling_factor=LINE_SPEED)
-        request.header.frame_id = BASE
-        request.start_state = robotStateToRobotStateMsg(start)
-        if not self.cartesian.wait_for_service(timeout_sec=10.0):
-            raise RuntimeError('move_group has no /compute_cartesian_path: is MoveIt running?')
-        answer = wait(self.node, self.cartesian.call_async(request))
-        if answer.fraction < 0.999:
-            return None
-        line = RobotTrajectory(self.moveit.get_robot_model())
-        line.set_robot_trajectory_msg(start, answer.solution)
-        line.joint_model_group_name = ARM_GROUP   # without it MoveIt finds no controller to run it
-        # The service returns waypoints without times, which the controller aborts; time them here.
-        line.apply_totg_time_parameterization(LINE_SPEED, LINE_SPEED)
-        with self.scene.read_only() as scene:
-            if avoid_collisions:        # every waypoint: is_path_valid takes no trajectory here
-                if any(scene.is_state_colliding(state, ARM_GROUP, False)
-                       for state, _duration in line):
-                    return None
-            # Else the fingers may touch cubes (they go down beside them), but nothing else of the
-            # robot may touch the table or a cube: the hand's body, 20 cm long along the fingers,
-            # reaches below the top of a tower two cubes high beside it.
-            elif body_touches(scene, line):
-                return None
-        return line
 
     def rise(self, dz):
         """Move the hand straight up by `dz`, turned as it is."""
@@ -255,44 +187,12 @@ class Arm:
                 seed = list(scene.current_state.get_joint_group_positions(ARM_GROUP))
         else:
             seed = READY
-        postures = self.postures_for(goal, seed)
+        postures = self.postures.reaching(goal, seed)
         if not postures:
             p = goal.pose.position
             raise NoPlan(f'no arm posture clear of the joint limits reaches '
                          f'({p.x:.3f}, {p.y:.3f}, {p.z:.3f})')
         return postures[0]
-
-    def postures_for(self, goal, seed):
-        """
-        Return the distinct IK postures for `goal`, clear of limits, nearest `seed` first.
-
-        IK starts from `seed` once and then from seeds spread around it: from the same seed every
-        time it finds the same posture or none, and from fully random seeds only postures too far
-        from READY to use.
-        """
-        # The fingers as they are now: a fresh RobotState has them closed, and a line checked from
-        # it misses what the open fingers hit.
-        fingers = self.finger_position()
-        found = []
-        for attempt in range(IK_ATTEMPTS):
-            state = RobotState(self.moveit.get_robot_model())
-            state.joint_positions = {FINGER_JOINT: fingers}
-            spread = 0.0 if attempt == 0 else SEED_SPREAD_RAD
-            state.set_joint_group_positions(
-                ARM_GROUP, [q + random.uniform(-spread, spread) for q in seed])
-            state.update()
-            if not state.set_from_ik(ARM_GROUP, goal.pose, HAND, IK_TIMEOUT_S):
-                continue
-            joints = list(state.get_joint_group_positions(ARM_GROUP))
-            new = all(max(abs(a - b) for a, b in zip(joints, other)) > SAME_POSTURE_RAD
-                      for _, other, _ in found)
-            # Not the wrist (joint 7): turning the hand about its own axis swings nothing, and
-            # counting it drops every grip of a tilted cube with the fingers turned 90 degrees.
-            near_seed = max(abs(a - b) for a, b in zip(joints[:6], seed[:6])) <= MAX_FROM_SEED_RAD
-            if new and near_seed and self.limit_margin(joints) >= LIMIT_MARGIN:
-                state.update()
-                found.append((max(abs(a - b) for a, b in zip(joints, seed)), joints, state))
-        return [state for _, _, state in sorted(found, key=lambda item: item[0])]
 
     def posture_above(self, goal, below, avoid_collisions=False):
         """
@@ -302,10 +202,11 @@ class Arm:
         where the arm is goes first: ranked by distance from READY, a 0.1 m carry can swing joints
         1 and 3 by 0.7-1.2 rad, and Isaac's drives fall 0.15 rad behind such a swing.
         """
-        postures = sorted(self.postures_for(goal, READY),
-                          key=lambda state: self.swing(state.get_joint_group_positions(ARM_GROUP)))
+        swing = self.postures.swing
+        postures = sorted(self.postures.reaching(goal, READY),
+                          key=lambda state: swing(state.get_joint_group_positions(ARM_GROUP)))
         for tried, posture in enumerate(postures, start=1):
-            if self.straight_line(posture, below, avoid_collisions) is not None:
+            if self.lines.plan(posture, below, avoid_collisions) is not None:
                 return posture, tried
         p = goal.pose.position
         clear = ' clear of the scene' if avoid_collisions else ''
@@ -320,21 +221,10 @@ class Arm:
         down too, as a first check of where it is, not of its tilted grips.
         """
         for yaw in (cube.yaw, cube.yaw + math.pi / 2):
-            if self.postures_for(hand_down(cube.x, cube.y, cube.z + above_centre, yaw), READY):
+            hand = hand_down(cube.x, cube.y, cube.z + above_centre, yaw)
+            if self.postures.reaching(hand, READY):
                 return True
         return False
-
-    def limit_margin(self, joints):
-        """Return how close (rad) the nearest of these joint angles is to its limit."""
-        group = self.moveit.get_robot_model().get_joint_model_group(ARM_GROUP)
-        bounds = [b[0] for b in group.active_joint_model_bounds]
-        return min(min(q - b.min_position, b.max_position - q) for q, b in zip(joints, bounds))
-
-    def swing(self, goal_joints):
-        """Return the largest joint change (rad) from where the arm is to `goal_joints`."""
-        with self.scene.read_only() as scene:
-            now = scene.current_state.get_joint_group_positions(ARM_GROUP)
-        return max(abs(a - b) for a, b in zip(now, goal_joints))
 
     def execute(self, trajectory, goal_joints, hand_goal=None, planned=None):
         """
@@ -380,26 +270,11 @@ class Arm:
         return math.dist((p.x, p.y, p.z), (g.x, g.y, g.z)), 2 * math.acos(min(1.0, dot))
 
     def open_fingers(self, per_finger=FINGER_OPEN):
-        return self.set_fingers(per_finger)
+        return self.gripper.move_to(per_finger)
 
     def close_fingers(self, width):
         """Squeeze an object `width` wide; the fingers stop at its faces (see GRIP_DEPTH)."""
-        return self.set_fingers(max(0.0, width / 2 - GRIP_DEPTH))
-
-    def set_fingers(self, position):
-        goal = ParallelGripperCommand.Goal()
-        goal.command.name = [FINGER_JOINT]
-        goal.command.position = [position]
-        goal.command.effort = [GRIP_EFFORT]
-        if not self.gripper.wait_for_server(timeout_sec=10.0):
-            raise RuntimeError('panda_hand_controller is not running')
-        started = time.monotonic()
-        sent = wait(self.node, self.gripper.send_goal_async(goal))
-        if not sent.accepted:
-            raise RuntimeError(f'the gripper rejected the goal {position}')
-        result = wait(self.node, sent.get_result_async()).result
-        return {'fingers_mm': round(result.state.position[0] * 1000, 1),
-                'stalled': result.stalled, 'fingers_s': round(time.monotonic() - started, 1)}
+        return self.gripper.move_to(max(0.0, width / 2 - GRIP_DEPTH))
 
     def finger_position(self):
         """Return where the fingers are now (m per finger), from the joint states."""
@@ -466,48 +341,6 @@ def stray(trajectory, point, line):
         along = sum(a * b for a, b in zip(d, line))
         off = max(off, math.sqrt(max(0.0, sum(v * v for v in d) - along * along)))
     return round(off * 1000, 1)
-
-
-def body_touches(scene, line):
-    """
-    Return whether a part of the robot other than the fingers touches the table or a cube.
-
-    The fingers, and a cube they hold, may: going down beside cubes is what they are for. MoveIt's
-    Python binding gives no contact pairs (collision_detection::Contact is not registered), so
-    those are allowed in the collision matrix for the check, and taken back after it.
-    """
-    message = scene.planning_scene_message
-    world = [o.id for o in message.world.collision_objects]
-    allowed = FINGERS + [a.object.id for a in message.robot_state.attached_collision_objects]
-    acm = scene.allowed_collision_matrix
-    for part in allowed:
-        for name in world:
-            acm.set_entry(part, name, True)
-    try:
-        for state, _duration in line:
-            state.update()
-            result = CollisionResult()
-            scene.check_collision(CollisionRequest(), result, state, acm)    # returns None
-            if result.collision:
-                return True
-        return False
-    finally:
-        for part in allowed:
-            for name in world:
-                acm.set_entry(part, name, False)
-
-
-def wait(node, future, timeout_s=30.0):
-    """
-    Spin `node` until `future` completes.
-
-    Spun here, in the calling thread: an executor spinning in a second thread next to MoveItPy
-    segfaults the process when the gripper's result comes in.
-    """
-    rclpy.spin_until_future_complete(node, future, timeout_sec=timeout_s)
-    if not future.done():
-        raise RuntimeError('no answer from the controller')   # a failed task, not a crash
-    return future.result()
 
 
 def hand_at(position, frame):
