@@ -102,9 +102,9 @@ flowchart LR
 ```
 
 <p align="center">
-  <img src="docs/chat_panel.jpg" alt="Isaac Sim with the Franka arm and twenty cubes on the left, the chat panel on the right with a question and the robot's answer" width="720">
+  <a href="docs/media/demo.mp4"><img src="docs/media/tree.gif" alt="Asked to draw a Christmas tree, the arm lays fourteen cubes from the rows at the table's sides into a tree, shown at the end from above" width="720"></a>
   <br>
-  <sub>Asked in Turkish how many cubes of each colour there are, the robot looked and answered.</sub>
+  <sub>"Draw a Christmas tree". The model designed it and the robot laid it, 14 cubes in 22 minutes, shown here at 68 times speed.</sub>
 </p>
 
 The model has six tools: `see` lists the cubes the camera found, `move` puts one cube on others or
@@ -130,9 +130,9 @@ robot's right. `see` gives only coordinates, and the model works out "the one ne
 ## Pictures
 
 <p align="center">
-  <a href="docs/media/demo.mp4"><img src="docs/media/tree.gif" alt="Asked to draw a Christmas tree, the arm lays fourteen cubes from the rows at the table's sides into a tree, shown at the end from above" width="880"></a>
+  <img src="docs/pictures.jpg" alt="Nine pictures laid in cubes on the table, seen from above: a smiling face, a house, a tree, an arrow, the letter A, a star, a cat, a boat and a heart" width="720">
   <br>
-  <sub>"Draw a Christmas tree". The model designed it and the robot laid it, 14 cubes in 22 minutes, shown here at 68 times speed.</sub>
+  <sub>Nine designs from nine requests, one each. The cubes were placed in Isaac directly to look at them before the robot lays one.</sub>
 </p>
 
 Asked to draw something, the model designs the picture as rows of letters (`R`, `G`, `B`, `Y`, and `.`
