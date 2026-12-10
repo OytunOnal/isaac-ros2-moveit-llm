@@ -16,8 +16,8 @@ The model (Claude, through the Anthropic API) never moves the arm itself. It cal
 
 Each tool answers in a line of text: what was done, or why it could not be ("red_2 is boxed
 in..."). The model reads it and goes on, tries another way, or tells the user. Who carries the
-tools out is the `table`: FakeTable here, which only keeps cube positions (to measure the model
-without the robot), or the robot (agent_robot.py).
+tools out is the `table`: FakeTable (fake_table.py), which only keeps cube positions (to
+measure the model without the robot), or the robot (agent_robot.py).
 
 The boundary: this module reads the model's tool calls and nothing else. A call to a tool not
 listed, or with arguments that do not read, is answered as text and not carried out. A call
@@ -32,14 +32,13 @@ up the user's left and right and swaps cubes by stacking them.
 """
 import base64
 import json
-import math
 import os
 import sys
 import time
-from types import SimpleNamespace
 
 import anthropic
-from franka_isaac_moveit import drawing, grasp, shapes
+from franka_isaac_moveit import drawing, shapes
+from franka_isaac_moveit.fake_table import AREA, FakeTable
 
 # The Claude model; AGENT_MODEL sets another, to measure it with agent_eval.
 MODEL = os.environ.get('AGENT_MODEL', 'claude-opus-5-5')
@@ -49,8 +48,6 @@ EFFORT = os.environ.get('AGENT_EFFORT', 'high')
 # Tool calls in one command, at most: a model going round in circles stops. A picture laid cube
 # by cube with move, or cleared and drawn again, takes more than 12.
 MAX_CALLS = 30
-CUBE_SIZE = 0.05     # m, a cube's edge
-AREA = ((0.33, 0.68), (-0.25, 0.25))     # m, where a cube can be set down (grasp.FREE_AREA)
 STOPPED = 'stopped: the user stopped the robot'     # the answer to a command the user stops
 USAGE = {'input_tokens': 0, 'output_tokens': 0, 'requests': 0}     # summed over every request
 
@@ -161,69 +158,105 @@ def run(command, table, model=MODEL, log=print, client=None, history=None,
     client = client or anthropic.Anthropic()
     messages = [] if history is None else history
     forget_images(messages)
+    add_command(messages, command)
+    tools = ToolCalls(table, stop, starting)
+    while len(tools.calls) < MAX_CALLS:
+        if stop():
+            return STOPPED, tools.calls
+        response, seconds = ask(client, messages, model)
+        if response.stop_reason == 'refusal':
+            return 'stopped: the model declined the request', tools.calls
+        messages.append({'role': 'assistant', 'content': response.content})
+        wanted = [b for b in response.content if b.type == 'tool_use']
+        if not wanted:
+            words = ' '.join(b.text for b in response.content if b.type == 'text').strip()
+            return words, tools.calls
+        results = tools.answer(wanted, seconds, log)
+        messages.append({'role': 'user', 'content': results})     # every result in one message
+        if tools.ending or stop():
+            return tools.ending or STOPPED, tools.calls
+    return f'stopped after {MAX_CALLS} tool calls', tools.calls
+
+
+def add_command(messages, command):
+    """Add the command to the conversation as the user's turn."""
     if messages and messages[-1]['role'] == 'user':     # the last command ended between turns
         messages[-1]['content'] = as_blocks(messages[-1]['content']) + [
             {'type': 'text', 'text': command}]
     else:
         messages.append({'role': 'user', 'content': command})
-    calls = []
-    failed, failed_why = {}, {}     # calls that failed, and why: told, not carried out, again
-    changes = 0     # moves done: a call that failed may work once the table has changed
-    while len(calls) < MAX_CALLS:
-        if stop():
-            return STOPPED, calls
-        response, seconds = ask(client, messages, model)
-        if response.stop_reason == 'refusal':
-            return 'stopped: the model declined the request', calls
-        messages.append({'role': 'assistant', 'content': response.content})
-        wanted = [b for b in response.content if b.type == 'tool_use']
-        if not wanted:
-            return ' '.join(b.text for b in response.content if b.type == 'text').strip(), calls
-        results, ending = [], None
-        for block in wanted:
-            name, arguments = block.name, dict(block.input or {})
-            key = (name, json.dumps(arguments, sort_keys=True), changes)
-            # Every tool call is answered, even when the command ends: the conversation can go on.
-            if ending:
-                result = 'not done: the command ended'
-            elif failed.get(key, 0) >= 2:   # a model that keeps trying the same thing stops
-                ending = f'stopped: {name} failed the same way three times'
-                result = 'not done: tried the same way three times'
-            elif stop():
-                ending = STOPPED
-                result = 'not done: the user stopped the robot'
-            elif key in failed:
-                result = (f'you already tried exactly this and it failed '
-                          f'({failed_why[key]}): change something, or stop and say why')
-                failed[key] += 1
-            else:
-                # A shape or a picture is told of once its plan passes and the robot moves, so
-                # the panel lists what the robot does, not each try the plan refuses.
-                if name in ('build', 'draw') and hasattr(table, 'started'):
-                    table.started = lambda n=name, a=arguments: starting(n, a)
-                else:
-                    starting(name, arguments)
-                result = carry_out(table, name, arguments)
-                if isinstance(result, bytes):
-                    pass
-                elif result.startswith('done'):
-                    changes += 1
-                elif name not in ('see', 'look'):
-                    failed[key], failed_why[key] = 1, result
-            text, content = result, result
-            if isinstance(result, bytes):           # an image: a PNG of the table
-                text = f'an image of the table ({len(result)} bytes)'
-                content = [{'type': 'image', 'source': {
-                    'type': 'base64', 'media_type': 'image/png',
-                    'data': base64.standard_b64encode(result).decode()}}]
-            calls.append({'tool': name, 'arguments': arguments, 'result': text,
-                          'model_s': round(seconds, 1)})
-            log(f'{name}({json.dumps(arguments)}) -> {text}')
-            results.append({'type': 'tool_result', 'tool_use_id': block.id, 'content': content})
-        messages.append({'role': 'user', 'content': results})     # every result in one message
-        if ending or stop():
-            return ending or STOPPED, calls
-    return f'stopped after {MAX_CALLS} tool calls', calls
+
+
+class ToolCalls:
+    """
+    One command's tool calls: each answered, and carried out on the table unless refused.
+
+    A call that failed is told, not carried out, again until the table changes.
+    """
+
+    def __init__(self, table, stop, starting):
+        """`stop` and `starting` as for run."""
+        self.table, self.stop, self.starting = table, stop, starting
+        self.calls = []     # every tool call with its result
+        # calls that failed, and why: told, not carried out, again
+        self.failed, self.failed_why = {}, {}
+        self.changes = 0     # moves done: a call that failed may work once the table has changed
+        self.ending = None     # why the command ends, once it must
+
+    def answer(self, wanted, seconds, log):
+        """Answer the tool calls of one model turn; return their results."""
+        return [self.answer_one(block, seconds, log) for block in wanted]
+
+    def answer_one(self, block, seconds, log):
+        """Answer one tool call, record it and log it; return its tool result."""
+        name, arguments = block.name, dict(block.input or {})
+        result = self.result_of(name, arguments)
+        text, content = result, result
+        if isinstance(result, bytes):           # an image: a PNG of the table
+            text = f'an image of the table ({len(result)} bytes)'
+            content = [{'type': 'image', 'source': {
+                'type': 'base64', 'media_type': 'image/png',
+                'data': base64.standard_b64encode(result).decode()}}]
+        self.calls.append({'tool': name, 'arguments': arguments, 'result': text,
+                           'model_s': round(seconds, 1)})
+        log(f'{name}({json.dumps(arguments)}) -> {text}')
+        return {'type': 'tool_result', 'tool_use_id': block.id, 'content': content}
+
+    def result_of(self, name, arguments):
+        """Return the call's result: refused as text, or carried out on the table."""
+        key = (name, json.dumps(arguments, sort_keys=True), self.changes)
+        # Every tool call is answered, even when the command ends: the conversation can go on.
+        if self.ending:
+            return 'not done: the command ended'
+        if self.failed.get(key, 0) >= 2:   # a model that keeps trying the same thing stops
+            self.ending = f'stopped: {name} failed the same way three times'
+            return 'not done: tried the same way three times'
+        if self.stop():
+            self.ending = STOPPED
+            return 'not done: the user stopped the robot'
+        if key in self.failed:
+            result = (f'you already tried exactly this and it failed '
+                      f'({self.failed_why[key]}): change something, or stop and say why')
+            self.failed[key] += 1
+            return result
+        return self.carry_out_and_record(name, arguments, key)
+
+    def carry_out_and_record(self, name, arguments, key):
+        """Carry the call out; count a move done, or remember a failure with why."""
+        # A shape or a picture is told of once its plan passes and the robot moves, so
+        # the panel lists what the robot does, not each try the plan refuses.
+        if name in ('build', 'draw') and hasattr(self.table, 'started'):
+            self.table.started = lambda n=name, a=arguments: self.starting(n, a)
+        else:
+            self.starting(name, arguments)
+        result = carry_out(self.table, name, arguments)
+        if isinstance(result, bytes):
+            return result
+        if result.startswith('done'):
+            self.changes += 1
+        elif name not in ('see', 'look'):
+            self.failed[key], self.failed_why[key] = 1, result
+        return result
 
 
 def close_open_calls(messages, why):
@@ -234,13 +267,18 @@ def close_open_calls(messages, why):
     """
     if not messages or messages[-1]['role'] != 'assistant':
         return
-    open_calls = [b for b in messages[-1]['content']
-                  if getattr(b, 'type', None) == 'tool_use' or
-                  (isinstance(b, dict) and b.get('type') == 'tool_use')]
+    open_calls = [b for b in messages[-1]['content'] if is_tool_use(b)]
     if open_calls:
         messages.append({'role': 'user', 'content': [
             {'type': 'tool_result', 'tool_use_id': getattr(b, 'id', None) or b['id'],
              'content': f'not done: {why}'} for b in open_calls]})
+
+
+def is_tool_use(block):
+    """Return True if the block, from the SDK or a dict, is a tool call."""
+    from_sdk = getattr(block, 'type', None) == 'tool_use'
+    from_dict = isinstance(block, dict) and block.get('type') == 'tool_use'
+    return from_sdk or from_dict
 
 
 def as_blocks(content):
@@ -310,140 +348,6 @@ def read_call(table, name, arguments):
         picture = [str(row) for row in arguments['picture']]
         return lambda: table.draw(picture, at)
     return f'there is no tool called {name}'
-
-
-class FakeTable:
-    """
-    Cubes on a table that move as told, for measuring the model without the robot.
-
-    It refuses what the robot would: unknown cubes, a cube with another on it, a spot taken, a
-    shape that does not plan. It does not grip, so nothing fails for want of room.
-    """
-
-    def __init__(self, cubes):
-        """`cubes`: name -> [x, y, level], level 0 on the table."""
-        self.cubes = {name: list(xyl) for name, xyl in cubes.items()}
-
-    def see(self):
-        lines = [f'{n}: {n.split("_")[0]}, x {x:.2f}, y {y:.2f}, level {level}'
-                 for n, (x, y, level) in sorted(self.cubes.items())]
-        return '\n'.join(lines) or 'no cubes'
-
-    def on(self, name):
-        x, y, level = self.cubes[name]
-        return [n for n, (ox, oy, ol) in self.cubes.items()
-                if n != name and ol == level + 1 and math.dist((x, y), (ox, oy)) < CUBE_SIZE]
-
-    def move(self, cube, onto, to):
-        for name in [cube] + onto:
-            if name not in self.cubes:
-                return f'no cube called {name}: call see for the names'
-        if self.on(cube):
-            top = self.on(cube)[0]
-            return f'{cube} has {top} on it: {self.aside_hint(top, [cube] + onto)}'
-        if onto:
-            if cube in onto:
-                return f'{cube} cannot go onto itself'
-            covered = [b for b in onto if self.on(b)]
-            if covered:
-                top = self.on(covered[0])[0]
-                return (f'{covered[0]} already has {top} on it: '
-                        f'{self.aside_hint(top, [cube] + onto)}')
-            x = sum(self.cubes[b][0] for b in onto) / len(onto)
-            y = sum(self.cubes[b][1] for b in onto) / len(onto)
-            level = max(self.cubes[b][2] for b in onto) + 1
-        else:
-            (x_low, x_high), (y_low, y_high) = AREA
-            x, y = to
-            if not (x_low <= x <= x_high and y_low <= y <= y_high):
-                return (f'({x:.2f}, {y:.2f}) is out of reach: '
-                        f'x {x_low}..{x_high}, y {y_low}..{y_high}')
-            taken = [n for n, (ox, oy, _) in self.cubes.items()
-                     if n != cube and math.dist((x, y), (ox, oy)) < CUBE_SIZE]
-            if taken:
-                return f'({x:.2f}, {y:.2f}) is taken by {", ".join(taken)}'
-            level = 0
-        self.cubes[cube] = [x, y, level]
-        where = f'onto {" and ".join(onto)}' if onto else f'to ({x:.2f}, {y:.2f})'
-        return f'done: {cube} moved {where}'
-
-    def draw(self, picture, at):
-        now = {n: tuple(v) for n, v in self.cubes.items()}
-        try:
-            cubes = shapes.drawing_cubes(picture, now)
-            if at is None:
-                at = shapes.free_place('drawing', cubes, 'y', now, grid=picture)
-                if at is None:
-                    return 'no free place on the table for the picture'
-            shapes.plan('drawing', cubes, at, 'y', now, grid=picture)
-            final = shapes.expected('drawing', cubes, at, 'y', grid=picture)
-        except shapes.ShapeError as error:
-            return f'cannot draw it: {error}'
-        self.last_picture = {name: list(self.cubes[name]) for name in final}
-        for name, spot in final.items():
-            self.cubes[name] = list(spot)
-        return f'done: a picture of {len(cubes)} cubes at ({at[0]:.2f}, {at[1]:.2f})'
-
-    def clear(self):
-        if not getattr(self, 'last_picture', None):
-            return 'there is no picture to clear'
-        self.cubes.update(self.last_picture)
-        count, self.last_picture = len(self.last_picture), None
-        return f'done: the {count} cubes of the picture are back where they came from'
-
-    def look(self):
-        """Draw the table from above as a PNG, turned as the user sees it."""
-        import cv2
-        import numpy as np
-        size, (x_low, x_high), (y_low, y_high) = 480, (0.28, 0.82), (-0.32, 0.32)
-        image = np.full((size, size, 3), 200, np.uint8)          # a grey table
-        bgr = {'red': (40, 40, 210), 'green': (60, 170, 60), 'blue': (200, 80, 40),
-               'yellow': (30, 200, 230)}
-        half = CUBE_SIZE / 2
-        for name, (x, y, level) in sorted(self.cubes.items(), key=lambda item: item[1][2]):
-            # the user's view: the far side (small x) at the top, their left (-y) at the left
-            top = int((x - half - x_low) / (x_high - x_low) * size)
-            left = int((y - half - y_low) / (y_high - y_low) * size)
-            side = int(CUBE_SIZE / (x_high - x_low) * size)
-            colour = bgr.get(name.split('_')[0], (90, 90, 90))
-            cv2.rectangle(image, (left, top), (left + side - 2, top + side - 2), colour, -1)
-        return cv2.imencode('.png', image)[1].tobytes()
-
-    def aside_hint(self, cube, keep_off):
-        """
-        Say where `cube` could be set aside: a free spot, away from the cubes in `keep_off`.
-
-        A spot is named because a model told only to move a cube first may set it on the very cube
-        it is to stack on.
-        """
-        others = [SimpleNamespace(x=x, y=y, z=CUBE_SIZE / 2 + level * CUBE_SIZE, yaw=0.0)
-                  for n, (x, y, level) in self.cubes.items() if n != cube]
-        x, y, _ = self.cubes[cube]
-        spot = grasp.free_spot((x, y), others,
-                               keep_off=[tuple(self.cubes[k][:2]) for k in keep_off])
-        if spot is None:
-            return f'move {cube} off first'
-        return f'move {cube} to a free spot first, e.g. x {spot[0]:.2f}, y {spot[1]:.2f}'
-
-    def build(self, shape, cubes, height, at, along):
-        missing = [c for c in cubes if c not in self.cubes]
-        if missing:
-            return f'no cube called {", ".join(missing)}: call see for the names'
-        now = {n: tuple(v) for n, v in self.cubes.items()}
-        if shape == 'stacks':       # as the robot does (pick_place.plan_shape)
-            cubes = shapes.by_side(cubes, now, along)
-        try:
-            if at is None:
-                at = shapes.free_place(shape, cubes, along, now, height=height)
-                if at is None:
-                    return f'no free place on the table for the {shape}'
-            shapes.plan(shape, cubes, at, along, now, height=height)
-            final = shapes.expected(shape, cubes, at, along, height)
-        except shapes.ShapeError as error:
-            return f'cannot build the {shape}: {error}'
-        for name, spot in final.items():
-            self.cubes[name] = list(spot)
-        return f'done: {shape} of {", ".join(cubes)} at ({at[0]:.2f}, {at[1]:.2f})'
 
 
 def main():

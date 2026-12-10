@@ -20,11 +20,12 @@ import sys
 import time
 
 import anthropic
-from franka_isaac_moveit.agent import FakeTable, MODEL, run, USAGE
+from franka_isaac_moveit.agent import MODEL, run, USAGE
+from franka_isaac_moveit.fake_table import FakeTable
 import yaml
 
 SAME_SPOT = 0.010       # m: two positions this close are the same, a fifth of a cube's edge
-CUBE_SIZE = 0.05        # m, a cube's edge, as on agent.FakeTable
+CUBE_SIZE = 0.05        # m, a cube's edge, as on fake_table.FakeTable
 
 
 @dataclass
