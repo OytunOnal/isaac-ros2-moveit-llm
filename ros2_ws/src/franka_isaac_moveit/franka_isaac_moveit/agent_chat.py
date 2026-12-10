@@ -65,86 +65,113 @@ def doing(name, arguments):
     return name
 
 
-def main():
-    rclpy.init()
-    io = Node('agent_io')
-    truth = Truth(io)
-    seen = Truth(io, 'cube_poses', also='cube_poses_remembered')
-    task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), truth, '', seen)
-    out = pathlib.Path('results')
-    out.mkdir(parents=True, exist_ok=True)
-    path = out / f'agent_chat-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}.jsonl'
-    status_pub = io.create_publisher(String, 'agent/status', 10)
-    reply_pub = io.create_publisher(String, 'agent/reply', 10)
-    state_pub = io.create_publisher(String, 'agent/state', 10)
-    inbox, asked = [], {'stop': False}
-    io.create_subscription(String, 'agent/command', lambda msg: inbox.append(msg.data), 10)
-    io.create_subscription(Empty, 'agent/stop', lambda msg: asked.update(stop=True), 10)
+class ChatNode:
+    """The chat's node: its topics, the robot it drives and the conversation so far."""
 
-    def say(publisher, text):
+    def __init__(self, io):
+        self.io = io
+        self.truth = Truth(io)
+        seen = Truth(io, 'cube_poses', also='cube_poses_remembered')
+        self.task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), self.truth, '', seen)
+        out = pathlib.Path('results')
+        out.mkdir(parents=True, exist_ok=True)
+        self.path = out / f'agent_chat-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}.jsonl'
+        self.status_pub = io.create_publisher(String, 'agent/status', 10)
+        self.reply_pub = io.create_publisher(String, 'agent/reply', 10)
+        self.state_pub = io.create_publisher(String, 'agent/state', 10)
+        self.inbox, self.stop_asked = [], False
+        io.create_subscription(String, 'agent/command',
+                               lambda msg: self.inbox.append(msg.data), 10)
+        io.create_subscription(Empty, 'agent/stop', self.ask_stop, 10)
+        self.table = RobotTable(self.task, self.truth, self.record)
+        self.table.stop = self.stop
+        self.history = []
+        self.state = 'idle'
+
+    def say(self, publisher, text):
         publisher.publish(String(data=text))
         print(text, flush=True)
 
-    def record(entry):
+    def record(self, entry):
         entry = asdict(entry) if hasattr(entry, '__dataclass_fields__') else entry
         if 'cube' in entry and 'error' in entry:        # a task's result: one cube moved
             # The step it failed at, for the panel; the planner's numbers stay in the record.
-            say(status_pub, f'{entry["cube"]}: could not, at {entry.get("failed_at") or "a step"}'
-                if entry['error'] else f'{entry["cube"]} in place')
-        with path.open('a') as f:
+            self.say(self.status_pub,
+                     f'{entry["cube"]}: could not, at {entry.get("failed_at") or "a step"}'
+                     if entry['error'] else f'{entry["cube"]} in place')
+        with self.path.open('a') as f:
             f.write(json.dumps(entry) + '\n')
 
-    def stop():
-        io_spin()           # a Stop pressed while the arm moved arrives here
-        return asked['stop']
+    def ask_stop(self, msg):
+        self.stop_asked = True
 
-    def io_spin():
+    def stop(self):
+        self.spin_io()      # a Stop pressed while the arm moved arrives here
+        return self.stop_asked
+
+    def spin_io(self):
         for _ in range(5):
-            rclpy.spin_once(io, timeout_sec=0.0)
+            rclpy.spin_once(self.io, timeout_sec=0.0)
 
-    table = RobotTable(task, truth, record)
-    table.stop = stop
-    truth.wait_for({'panda_hand'})
-    history = []
-    say(status_pub, 'ready')
-    # Said every STATE_S from a thread of its own: this loop waits on a command for its whole
-    # length, and the panel shows the robot offline after 6 s of silence.
-    state = {'now': 'idle'}
+    def start(self):
+        """Wait for the robot, say ready and start telling the state."""
+        self.truth.wait_for({'panda_hand'})
+        self.say(self.status_pub, 'ready')
+        # Said every STATE_S from a thread of its own: the loop waits on a command for its whole
+        # length, and the panel shows the robot offline after 6 s of silence.
+        threading.Thread(target=self.tell_state, daemon=True).start()
 
-    def tell_state():
+    def tell_state(self):
         while rclpy.ok():
-            state_pub.publish(String(data=state['now']))
+            self.state_pub.publish(String(data=self.state))
             time.sleep(STATE_S)
 
-    threading.Thread(target=tell_state, daemon=True).start()
-    while rclpy.ok():
-        rclpy.spin_once(io, timeout_sec=0.1)
-        if not inbox:
-            continue
-        command = inbox.pop(0)
-        asked['stop'] = False
-        state['now'] = 'busy'
-        state_pub.publish(String(data='busy'))
-        record({'command': command, 'model': agent.MODEL})
+    def set_state(self, now):
+        self.state = now
+        self.state_pub.publish(String(data=now))
+
+    def serve(self):
+        """Take the commands one at a time, until ROS shuts down."""
+        while rclpy.ok():
+            rclpy.spin_once(self.io, timeout_sec=0.1)
+            if self.inbox:
+                self.take(self.inbox.pop(0))
+
+    def take(self, command):
+        """Carry out one command, back at ready after it, and reply with the model's answer."""
+        self.stop_asked = False
+        self.set_state('busy')
+        self.record({'command': command, 'model': agent.MODEL})
         start = time.monotonic()
+        answer, calls = self.run(command)
+        try:
+            self.task.arm.move_ready()  # out of the camera's view, the next command from ready
+        except RuntimeError as error:
+            self.say(self.status_pub, f'not back at ready: {error}')
+        seconds = round(time.monotonic() - start, 1)
+        self.record({'answer': answer, 'calls': calls, 'seconds': seconds, 'usage': agent.USAGE})
+        self.say(self.reply_pub, answer)
+        self.set_state('idle')
+
+    def run(self, command):
+        """Return the model's answer and tool calls; on an error, the error as the answer."""
         try:
             answer, calls = agent.run(
-                command, table, history=history, stop=stop,
-                starting=lambda name, arguments: say(status_pub, doing(name, arguments)),
+                command, self.table, history=self.history, stop=self.stop,
+                starting=lambda name, arguments: self.say(self.status_pub, doing(name, arguments)),
                 log=lambda line: None)
         except Exception as error:      # an API or robot error: say it, keep the conversation
             traceback.print_exc()       # where it came from, for the log: the message alone
             answer, calls = f'something went wrong: {error}', []    # ('NoneType'...) does not say
-            agent.close_open_calls(history, f'an error: {error}')
-        try:
-            task.arm.move_ready()       # out of the camera's view, the next command from ready
-        except RuntimeError as error:
-            say(status_pub, f'not back at ready: {error}')
-        seconds = round(time.monotonic() - start, 1)
-        record({'answer': answer, 'calls': calls, 'seconds': seconds, 'usage': agent.USAGE})
-        say(reply_pub, answer)
-        state['now'] = 'idle'
-        state_pub.publish(String(data='idle'))
+            agent.close_open_calls(self.history, f'an error: {error}')
+        return answer, calls
+
+
+def main():
+    rclpy.init()
+    chat = ChatNode(Node('agent_io'))
+    chat.start()
+    chat.serve()
     os._exit(0)         # MoveItPy crashes the process while it is torn down; see pick_place
 
 

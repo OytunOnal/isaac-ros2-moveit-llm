@@ -18,6 +18,7 @@ Run it through the launch file, which hands MoveIt's settings to this node:
 import argparse
 from dataclasses import asdict
 import datetime
+import functools
 import json
 import math
 import os
@@ -181,7 +182,7 @@ def truth_cubes(truth):
             for name, p in truth.poses().items() if name.split('_')[0] in COLOURS}
 
 
-def main():
+def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument('command', nargs='?', default='none')
     parser.add_argument('--case', default='none',
@@ -189,26 +190,62 @@ def main():
                              "checks on Isaac's truth")
     parser.add_argument('--cases', default='eval/agent_commands.yaml')
     args, _ = parser.parse_known_args()
-    case = None
-    if args.case != 'none':
-        spec = yaml.safe_load(pathlib.Path(args.cases).read_text(encoding='utf-8'))
-        case = next(c for c in spec['cases'] if c['label'] == args.case)
-    command = case['command'] if case else (
-        args.command if args.command != 'none' else 'stack the red cubes')
+    return args
+
+
+def load_case(args):
+    """Return the case the arguments name, or None when they name none."""
+    if args.case == 'none':
+        return None
+    spec = yaml.safe_load(pathlib.Path(args.cases).read_text(encoding='utf-8'))
+    return next(c for c in spec['cases'] if c['label'] == args.case)
+
+
+def start_robot():
+    """Start ROS and the robot; return its pick-and-place task and Isaac's truth."""
     rclpy.init()
     io = Node('agent_io')
     truth = Truth(io)
     seen = Truth(io, 'cube_poses', also='cube_poses_remembered')
     task = PickPlace(Arm(io, MoveItPy(node_name='pick_place')), truth, '', seen)
+    return task, truth
+
+
+def append_record(path, entry):
+    entry = asdict(entry) if hasattr(entry, '__dataclass_fields__') else entry
+    with path.open('a') as f:
+        f.write(json.dumps(entry) + '\n')
+
+
+def judge_case(case, truth, run):
+    """Judge the case on where the cubes truly are, as on the fake table, and write the verdict."""
+    time.sleep(1.0)
+    truth.refresh(1.0)
+    after = truth_cubes(truth)
+    failed = [c for c in case['checks'] if not check(c, after, run.before)]
+    if run.answer.startswith('stopped'):
+        failed.append('finished by itself')
+    verdict = {'case': run.label, 'command': run.command, 'passed': not failed,
+               'failed_checks': failed, 'answer': run.answer, 'tool_calls': len(run.calls),
+               'seconds': run.seconds, 'usage': agent.USAGE, 'record': str(run.path),
+               'judge': getattr(check, 'last_guess', None)}
+    with (run.path.parent / 'agent_live.jsonl').open('a') as f:
+        f.write(json.dumps(verdict) + '\n')
+    print(f'{run.label}: {"PASS" if not failed else "FAIL " + str(failed)} in {run.seconds} s'
+          + (f'; a blind judge sees: {verdict["judge"]}' if verdict['judge'] else ''),
+          flush=True)
+
+
+def main():
+    args = parse_args()
+    case = load_case(args)
+    command = case['command'] if case else (
+        args.command if args.command != 'none' else 'stack the red cubes')
+    task, truth = start_robot()
     out = pathlib.Path('results')
     out.mkdir(parents=True, exist_ok=True)
     path = out / f'agent_robot-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}.jsonl'
-
-    def record(entry):
-        entry = asdict(entry) if hasattr(entry, '__dataclass_fields__') else entry
-        with path.open('a') as f:
-            f.write(json.dumps(entry) + '\n')
-
+    record = functools.partial(append_record, path)
     truth.wait_for({'panda_hand'})
     truth.refresh(1.0)
     before = truth_cubes(truth)
@@ -225,22 +262,10 @@ def main():
     record({'answer': answer, 'calls': calls, 'seconds': seconds, 'usage': agent.USAGE})
     print(f'answer: {answer}\n{len(calls)} tool calls in {seconds:.0f} s; record in {path}',
           flush=True)
-    if case:            # judged on where the cubes truly are, as on the fake table
-        time.sleep(1.0)
-        truth.refresh(1.0)
-        after = truth_cubes(truth)
-        failed = [c for c in case['checks'] if not check(c, after, before)]
-        if answer.startswith('stopped'):
-            failed.append('finished by itself')
-        verdict = {'case': args.case, 'command': command, 'passed': not failed,
-                   'failed_checks': failed, 'answer': answer, 'tool_calls': len(calls),
-                   'seconds': seconds, 'usage': agent.USAGE, 'record': str(path),
-                   'judge': getattr(check, 'last_guess', None)}
-        with (out / 'agent_live.jsonl').open('a') as f:
-            f.write(json.dumps(verdict) + '\n')
-        print(f'{args.case}: {"PASS" if not failed else "FAIL " + str(failed)} in {seconds} s'
-              + (f'; a blind judge sees: {verdict["judge"]}' if verdict['judge'] else ''),
-              flush=True)
+    if case:
+        judge_case(case, truth, SimpleNamespace(
+            label=args.case, command=command, before=before, answer=answer, calls=calls,
+            seconds=seconds, path=path))
     os._exit(0)         # MoveItPy crashes the process while it is torn down; see pick_place
 
 

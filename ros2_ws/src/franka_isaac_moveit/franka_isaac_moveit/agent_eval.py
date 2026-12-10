@@ -72,55 +72,104 @@ def in_a_row(cubes, names):
     return False
 
 
+def of_colour(cubes):
+    """Map each colour on the table to the names of its cubes."""
+    return {c: [n for n in cubes if colour(n) == c] for c in {colour(n) for n in cubes}}
+
+
+def in_order_row(cubes, names):
+    """Whether the cubes stand in a row in the order named, the first and last at its ends."""
+    if not in_a_row(cubes, names):
+        return False
+    ends = [cubes[n][:2] for n in names]
+    return math.dist(ends[0], ends[-1]) > max(
+        math.dist(ends[0], e) for e in ends[1:-1])     # in that order
+
+
+def check_rests_on(value, cubes, before):
+    return rests_on(cubes, *value)
+
+
+def check_stacked(value, cubes, before):
+    return stacked(cubes, of_colour(cubes)[value])
+
+
+def check_stacked_by_colour(value, cubes, before):
+    return all(stacked(cubes, names) for names in of_colour(cubes).values())
+
+
+def check_row(value, cubes, before):
+    return in_a_row(cubes, of_colour(cubes)[value])
+
+
+def check_row_colours(value, cubes, before):
+    of = of_colour(cubes)
+    return any(in_order_row(cubes, list(names))
+               for names in itertools.product(*(of.get(c, []) for c in value)))
+
+
+def check_each_on(value, cubes, before):
+    top, base = value
+    of = of_colour(cubes)
+    return all(any(rests_on(cubes, t, b) for t in of.get(top, [])) for b in of[base])
+
+
+def check_any_on(value, cubes, before):
+    top, base = value
+    of = of_colour(cubes)
+    return any(rests_on(cubes, t, b) for t in of.get(top, []) for b in of.get(base, []))
+
+
+def check_y_below(value, cubes, before):
+    name, y = value
+    return cubes[name][1] <= y
+
+
+def check_y_above(value, cubes, before):
+    name, y = value
+    return cubes[name][1] >= y
+
+
+def check_across(value, cubes, before):
+    return any(level == 1 and sum(
+        1 for b, (bx, by, bl) in cubes.items()
+        if bl == 0 and math.dist((x, y), (bx, by)) < CUBE_SIZE * 0.75) == 2
+        for x, y, level in cubes.values())
+
+
+def check_swapped(value, cubes, before):
+    a, b = value
+    return (math.dist(cubes[a][:2], before[b][:2]) < SAME_SPOT
+            and math.dist(cubes[b][:2], before[a][:2]) < SAME_SPOT)
+
+
+def check_looks_like(value, cubes, before):
+    """Ask a blind judge what the moved cubes picture, and look for the words."""
+    answer = name_the_picture(picture_of(cubes, before))
+    check.last_guess = answer
+    return any(word.lower() in answer.lower() for word in value)
+
+
+def check_unchanged(value, cubes, before):
+    return all(math.dist(cubes[n][:2], before[n][:2]) < 1e-9 and cubes[n][2] == before[n][2]
+               for n in cubes)
+
+
+# Each check of the YAML, by name: its value, the cubes now and before -> whether it holds.
+CHECKS = {'rests_on': check_rests_on, 'stacked': check_stacked,
+          'stacked_by_colour': check_stacked_by_colour, 'row': check_row,
+          'row_colours': check_row_colours, 'each_on': check_each_on, 'any_on': check_any_on,
+          'y_below': check_y_below, 'y_above': check_y_above, 'across': check_across,
+          'swapped': check_swapped, 'looks_like': check_looks_like,
+          'unchanged': check_unchanged}
+
+
 def check(item, cubes, before):
     """Whether one check holds; `item` is a name or a one-key dict, as in the YAML."""
     kind, value = (item, None) if isinstance(item, str) else next(iter(item.items()))
-    of = {c: [n for n in cubes if colour(n) == c] for c in {colour(n) for n in cubes}}
-    if kind == 'rests_on':
-        return rests_on(cubes, *value)
-    if kind == 'stacked':
-        return stacked(cubes, of[value])
-    if kind == 'stacked_by_colour':
-        return all(stacked(cubes, names) for names in of.values())
-    if kind == 'row':
-        return in_a_row(cubes, of[value])
-    if kind == 'row_colours':
-        for names in itertools.product(*(of.get(c, []) for c in value)):
-            if in_a_row(cubes, list(names)):
-                ends = [cubes[n][:2] for n in names]
-                if math.dist(ends[0], ends[-1]) > max(
-                        math.dist(ends[0], e) for e in ends[1:-1]):     # in that order
-                    return True
-        return False
-    if kind == 'each_on':
-        top, base = value
-        return all(any(rests_on(cubes, t, b) for t in of.get(top, [])) for b in of[base])
-    if kind == 'any_on':
-        top, base = value
-        return any(rests_on(cubes, t, b) for t in of.get(top, []) for b in of.get(base, []))
-    if kind == 'y_below':
-        name, y = value
-        return cubes[name][1] <= y
-    if kind == 'y_above':
-        name, y = value
-        return cubes[name][1] >= y
-    if kind == 'across':
-        return any(level == 1 and sum(
-            1 for b, (bx, by, bl) in cubes.items()
-            if bl == 0 and math.dist((x, y), (bx, by)) < CUBE_SIZE * 0.75) == 2
-            for x, y, level in cubes.values())
-    if kind == 'swapped':
-        a, b = value
-        return (math.dist(cubes[a][:2], before[b][:2]) < SAME_SPOT
-                and math.dist(cubes[b][:2], before[a][:2]) < SAME_SPOT)
-    if kind == 'looks_like':        # a blind judge names what the moved cubes picture
-        answer = name_the_picture(picture_of(cubes, before))
-        check.last_guess = answer
-        return any(word.lower() in answer.lower() for word in value)
-    if kind == 'unchanged':
-        return all(math.dist(cubes[n][:2], before[n][:2]) < 1e-9 and cubes[n][2] == before[n][2]
-                   for n in cubes)
-    raise ValueError(f'no check called {kind}')
+    if kind not in CHECKS:
+        raise ValueError(f'no check called {kind}')
+    return CHECKS[kind](value, cubes, before)
 
 
 def picture_of(cubes, before):
