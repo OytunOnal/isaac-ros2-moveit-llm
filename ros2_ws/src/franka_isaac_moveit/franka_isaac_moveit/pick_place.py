@@ -180,14 +180,11 @@ class PickPlace:
         facts = {'hand_mm': [round(v * 1000, 1) for v in (hand.x, hand.y, hand.z)]}
         # Each finger's way out from the hand's middle: a cube pushed 15 mm aside while gripped,
         # the gripper never answering, left no trace of which finger met it first.
-        try:
+        if hand.turn is not None and all(self.truth.has(f) for f in FINGER_FRAMES):
             out = rotation(hand.turn)[:, 1]
-            fingers = map(self.truth.latest, FINGER_FRAMES)
             facts['finger_out_mm'] = [
                 round(float(out @ [f.x - hand.x, f.y - hand.y, f.z - hand.z]) * 1000, 1)
-                for f in fingers]
-        except (KeyError, TypeError):           # no finger frames, or a hand without a turn
-            pass
+                for f in map(self.truth.latest, FINGER_FRAMES)]
         if name:
             cube = self.truth.latest(name)
             # How it lies, too: a cube turned in the fingers (tilted, or not square to the hand)
@@ -670,15 +667,16 @@ class Moves:
         Left low with a finger on a cube, the arm was in collision in MoveIt's scene, and no
         path to ready was planned from there: the robot stayed stuck.
         """
+        stuck = {}
         try:
             if self.tilted:     # back out the way it came in
                 frame, _, start, a = self.tilted
                 self.arm.move_pose(hand_at(start, frame), linear=True, line=a)
             elif self.arm.hand_pose().position.z < CLEAR_Z:
                 self.arm.rise(CLEAR_Z - self.arm.hand_pose().position.z)
-        except RuntimeError:
-            pass
-        return self.arm.move_ready()
+        except RuntimeError as error:       # ready is still tried, from where the hand is
+            stuck = {'unstick_failed': str(error)}
+        return {**stuck, **self.arm.move_ready()}
 
 
 def moved(before: Pose, after: Pose):
