@@ -64,9 +64,11 @@ PLACED_XY = 0.01        # m: a cube this close to its target counts as placed
 PLACED_Z = CUBE_SIZE / 4  # m: further off in height, it is tilted or not resting where it should
 BASE_MOVED = 0.005      # m: stacking fails if the cube underneath was pushed further than this
 LIFTED_Z = 0.05         # m: the cube must rise at least this far with the hand to count as held
-# m per finger: holding a cube, each finger rests on a face, 25 mm out; with nothing between them
-# they close on to their target, 15 mm (see Arm.close_fingers).
-HOLDING = (CUBE_SIZE / 2 - 0.005, CUBE_SIZE / 2 + 0.005)
+# m per finger: holding a cube, each finger rests on a face, 25.5 to 26.1 mm out (measured); with
+# nothing between them they close on to their target, 15 mm (see Arm.close_fingers). Open for a
+# grip they are 31 mm out, 29 mm on the way there: up to 30 mm, an empty hand at 28.7 mm was taken
+# for one holding a cube, and the robot set nothing down on a free spot.
+HOLDING = (CUBE_SIZE / 2 - 0.005, CUBE_SIZE / 2 + 0.0025)
 # m: a squeezed grip may cut this far into a cube beside it (a brush, within placing error); a
 # deeper one lands a finger on the cube. Tried at 5 mm: a finger 4.1 mm onto a cube's edge did
 # not push it aside, and the descent was aborted 24 mm short.
