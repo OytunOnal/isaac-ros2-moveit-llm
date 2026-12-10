@@ -31,7 +31,8 @@ from franka_isaac_moveit.shapes import (by_side, drawing_cubes, expected, free_p
                                         ShapeError, waits_for)
 from franka_isaac_moveit.steps import Step, Steps, Stop
 from franka_isaac_moveit.task_tree import picture, run as run_tree, task_tree
-from franka_isaac_moveit.tilted import FLAT_DEG, grips, lying_yaw, tilt_deg, up_axis
+from franka_isaac_moveit.tilted import (FLAT_DEG, grips, lying_yaw, rotation, tilt_deg,
+                                        up_axis)
 from franka_isaac_moveit.truth import Pose, Truth
 from geometry_msgs.msg import TransformStamped
 from moveit.planning import MoveItPy
@@ -43,7 +44,11 @@ from tf2_msgs.msg import TFMessage
 import yaml
 
 CUBE_SIZE = 0.05        # m, as in isaac/setup_scene.py
-FINGERTIP = 0.128       # m from panda_hand to the end of the fingers (measured in Isaac)
+# m from panda_hand to the fingertips: the fingers' collision shapes in Isaac end 112.4 mm below
+# the hand, as the URDF's do (finger joint 58.4 mm + finger 53.8 mm). Taken as 128 mm, every grip
+# held a cube by its top 19 mm, not from 15 mm over its bottom: the middle cube of a tower by the
+# robot's base tipped over its bottom edge as the fingers closed, 4 of 5 times.
+FINGERTIP = 0.1124
 TIP_CLEARANCE = 0.015   # m between the fingertips and the cube's bottom when gripping
 # m from panda_hand down to a gripped cube's centre, gripped flat or tilted (tilted.grips)
 HAND_OVER_CENTRE = FINGERTIP + TIP_CLEARANCE - CUBE_SIZE / 2
@@ -68,6 +73,7 @@ HOLDING = (CUBE_SIZE / 2 - 0.005, CUBE_SIZE / 2 + 0.005)
 MAX_CUT = 0.002
 CLEAR_Z = 0.30          # m: panda_hand this high is clear of cubes three high
 HAND_FRAME = 'panda_hand'
+FINGER_FRAMES = ('panda_leftfinger', 'panda_rightfinger')
 CAMERA_FRAME = 'overhead_camera'
 NONE = 'none'           # an unset argument: launch drops empty strings from the command line
 
@@ -162,11 +168,26 @@ class PickPlace:
         return HOLDING[0] <= finger <= HOLDING[1], round(finger * 1000, 1)
 
     def snapshot(self, name):
-        """Where the cube and the hand truly are (Isaac), in mm, for every step record."""
+        """
+        Where the cube and the hand truly are (Isaac), in mm, for every step record.
+
+        One wait for Isaac's messages, for the hand; the rest came in the same messages. A wait
+        per frame (0.3 s each) spent 0.6 s of every step on its record.
+        """
         hand = self.truth.pose(HAND_FRAME)
         facts = {'hand_mm': [round(v * 1000, 1) for v in (hand.x, hand.y, hand.z)]}
+        # Each finger's way out from the hand's middle: a cube pushed 15 mm aside while gripped,
+        # the gripper never answering, left no trace of which finger met it first.
+        try:
+            out = rotation(hand.turn)[:, 1]
+            fingers = map(self.truth.latest, FINGER_FRAMES)
+            facts['finger_out_mm'] = [
+                round(float(out @ [f.x - hand.x, f.y - hand.y, f.z - hand.z]) * 1000, 1)
+                for f in fingers]
+        except (KeyError, TypeError):           # no finger frames, or a hand without a turn
+            pass
         if name:
-            cube = self.truth.pose(name)
+            cube = self.truth.latest(name)
             # How it lies, too: a cube turned in the fingers (tilted, or not square to the hand)
             # showed only as a shift of its centre, after it was let go.
             facts = {'cube_mm': [round(v * 1000, 1) for v in (cube.x, cube.y, cube.z)],
@@ -335,12 +356,14 @@ class Moves:
         """
         Return every cube the robot knows: where it believes it is and where Isaac has it.
 
-        Each as [x, y, z in mm, yaw in degrees within 45], seen then true, with Isaac's name. A
-        grip is squared to the yaw the camera saw: one seen a few degrees off is gripped across.
+        Each as [x, y, z in mm, yaw in degrees within 45, tilt in degrees], seen then true, with
+        Isaac's name. A grip is squared to the yaw the camera saw: one seen a few degrees off is
+        gripped across. A cube seen tilted 4 degrees, flat in Isaac, was gripped the tilted way.
         """
         def row(pose):
             return [*(round(v * 1000, 1) for v in (pose.x, pose.y, pose.z)),
-                    round(math.degrees(lying_yaw(pose.turn, pose.yaw)), 1)]
+                    round(math.degrees(lying_yaw(pose.turn, pose.yaw)), 1),
+                    round(tilt_deg(pose.turn), 1)]
         rows = {}
         for name, pose in self.task.cubes().items():
             try:

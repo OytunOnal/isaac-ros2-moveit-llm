@@ -86,6 +86,10 @@ class Truth:
         self.refresh()
         return self._poses[frame]
 
+    def latest(self, frame) -> Pose:
+        """Return the pose of `frame` taken in last, without waiting; raise KeyError if none."""
+        return self._poses[frame]
+
     def frames(self):
         self.refresh()
         return list(self._poses)

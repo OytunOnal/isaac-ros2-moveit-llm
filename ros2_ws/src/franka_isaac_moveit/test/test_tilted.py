@@ -1,11 +1,10 @@
 """Grips of a tilted cube: square to the cube, fingers on two opposite faces."""
 import math
 
+from franka_isaac_moveit.pick_place import APPROACH, FINGERTIP, TIP_CLEARANCE
 from franka_isaac_moveit.tilted import grips, lying_yaw, quaternion, rotation, tilt_deg, up_axis
 import numpy as np
 import pytest
-
-FINGERTIP, TIP_CLEARANCE, APPROACH = 0.128, 0.015, 0.10
 
 
 def turned(about, degrees):
