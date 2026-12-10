@@ -259,6 +259,20 @@ def edge_gap(a, b, reach=2):
 def cube_from_faces(colour, faces):
     """Return a cube's rotation and centre from its visible faces, or None if not a cube."""
     faces = sorted(faces, key=lambda f: -len(f.points))[:3]
+    rotation = fit_rotation(faces)
+    centre = locate_centre(faces, rotation)
+    if centre is None:
+        return None
+    if not all(low <= c <= high for c, (low, high) in zip(centre, WORKSPACE)):
+        return None
+    if any(np.ptp(face.points @ rotation, axis=0).max() > CUBE_SIZE * 1.3 for face in faces):
+        return None                 # a face larger than a cube's: not one cube
+    shown = len({tuple(np.round(np.abs(rotation.T @ f.normal))) for f in faces})
+    return Seen3d(colour, centre, rotation, shown, sum(len(f.points) for f in faces))
+
+
+def fit_rotation(faces):
+    """Return the cube's rotation, its axes as columns, from the normals of `faces`."""
     axes = [faces[0].normal]
     for face in faces[1:]:
         if all(abs(face.normal @ a) < RIGHT_ANGLE for a in axes):
@@ -275,6 +289,11 @@ def cube_from_faces(colour, faces):
         # Three faces' normals can make a mirror image; a cube is the same with an axis flipped,
         # and a mirror is no rotation: as a quaternion, a cube tilted 46.7 degrees reads 20.1.
         rotation[:, 2] *= -1
+    return rotation
+
+
+def locate_centre(faces, rotation):
+    """Return the cube's centre from `faces` along each axis of `rotation`, or None if unknown."""
     centre = np.zeros(3)
     for k in range(3):
         axis = rotation[:, k]
@@ -292,12 +311,7 @@ def cube_from_faces(colour, faces):
                 return None         # partly hidden along this axis: where it ends is unknown
             offsets = [(low + high) / 2]
         centre += axis * float(np.mean(offsets))
-    if not all(low <= c <= high for c, (low, high) in zip(centre, WORKSPACE)):
-        return None
-    if any(np.ptp(face.points @ rotation, axis=0).max() > CUBE_SIZE * 1.3 for face in faces):
-        return None                 # a face larger than a cube's: not one cube
-    shown = len({tuple(np.round(np.abs(rotation.T @ f.normal))) for f in faces})
-    return Seen3d(colour, centre, rotation, shown, sum(len(f.points) for f in faces))
+    return centre
 
 
 def ends(face):

@@ -113,21 +113,27 @@ class Tracker:
         shown = []
         for s in seen:
             for level in range(s.level):
-                z = (level + 0.5) * CUBE_SIZE + s.z - (s.level + 0.5) * CUBE_SIZE
-                below = Cube('', UNKNOWN, s.x, s.y, z, s.yaw)
-                known = [c for c in self.cubes.values() if distance(below, c) <= SAME_PLACE]
-                if known:                               # a cube already named sits there
-                    if known[0].colour == UNKNOWN:
-                        known[0].seen = True
-                        shown.append(known[0])
-                    continue
-                if any(abs(c.z - z) < CUBE_SIZE / 2 and math.hypot(c.x - s.x, c.y - s.y)
-                       < CUBE_SIZE for c in self.cubes.values()):
-                    continue                            # it rests on known cubes, across two say
-                below.name = self._new_name(UNKNOWN)
-                self.cubes[below.name] = below
-                shown.append(below)
+                below = self._find_or_add_placeholder(s, level)
+                if below is not None:
+                    shown.append(below)
         return shown
+
+    def _find_or_add_placeholder(self, s, level):
+        """Return the cube `level` cubes up under `s`, named anew if unknown, or None if hidden."""
+        z = (level + 0.5) * CUBE_SIZE + s.z - (s.level + 0.5) * CUBE_SIZE
+        below = Cube('', UNKNOWN, s.x, s.y, z, s.yaw)
+        known = [c for c in self.cubes.values() if distance(below, c) <= SAME_PLACE]
+        if known:                                       # a cube already named sits there
+            if known[0].colour == UNKNOWN:
+                known[0].seen = True
+                return known[0]
+            return None
+        if any(abs(c.z - z) < CUBE_SIZE / 2 and math.hypot(c.x - s.x, c.y - s.y)
+               < CUBE_SIZE for c in self.cubes.values()):
+            return None                                 # it rests on known cubes, across two say
+        below.name = self._new_name(UNKNOWN)
+        self.cubes[below.name] = below
+        return below
 
     def moved(self, name, x, y, z, yaw):
         """Take the robot's word that it put cube `name` at (x, y, z): look for it there."""

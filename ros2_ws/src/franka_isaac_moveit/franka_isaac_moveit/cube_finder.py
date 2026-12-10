@@ -111,102 +111,138 @@ def as_seen(cube):
     return Seen(cube.colour, x, y, z, yaw, cube.pixels, 0, quaternion(rotation))
 
 
-def main():
-    import rclpy
-    from cv_bridge import CvBridge
-    from rclpy.node import Node
-    from sensor_msgs.msg import CameraInfo, Image
-    from tf2_msgs.msg import TFMessage
+class CubeFinder:
+    """The cube_finder node: its publishers, subscriptions, tracker and what it knows so far."""
 
-    from franka_isaac_moveit.cube_tracker import Tracker
-    from std_msgs.msg import Empty, String
+    def __init__(self):
+        from cv_bridge import CvBridge
+        from rclpy.node import Node
+        from tf2_msgs.msg import TFMessage
 
-    rclpy.init()
-    node = Node('cube_finder')
-    bridge = CvBridge()
-    tracker = Tracker()
-    state = {}
-    publisher = node.create_publisher(TFMessage, 'cube_poses', 10)
-    remembered = node.create_publisher(TFMessage, 'cube_poses_remembered', 10)
+        from franka_isaac_moveit.cube_tracker import Tracker
+        from std_msgs.msg import String
 
-    def on_truth(msg):              # only the camera's pose: its calibration
+        self.node = Node('cube_finder')
+        self.bridge = CvBridge()
+        self.tracker = Tracker()
+        self.state = {}
+        self.publisher = self.node.create_publisher(TFMessage, 'cube_poses', 10)
+        self.remembered = self.node.create_publisher(TFMessage, 'cube_poses_remembered', 10)
+        self.frames = {'rgb': {}, 'depth': {}}  # recent images by stamp, to pair a frame's two
+        self.size_pub = self.node.create_publisher(String, 'camera/size', 10)
+        self.subscribe()
+
+    def subscribe(self):
+        """Create the node's subscriptions and its timer."""
+        from sensor_msgs.msg import CameraInfo, Image
+        from tf2_msgs.msg import TFMessage
+
+        from std_msgs.msg import Empty
+
+        node = self.node
+        node.create_subscription(Empty, 'look_request', self.on_look_request, 10)
+        # Said again every few seconds between looks: Isaac may start listening after this node.
+        node.create_timer(
+            3.0, lambda: self.state.get('asked') is None and self.set_size(IDLE_SIZE))
+        # A new scene (setup_scene.py run again) without restarting MoveIt: forget the cubes.
+        node.create_subscription(Empty, 'reset_tracker', lambda m: self.tracker.reset(), 10)
+        node.create_subscription(TFMessage, 'cube_moved', self.on_moved, 10)
+        node.create_subscription(TFMessage, 'isaac_truth_tf', self.on_truth, 10)
+        node.create_subscription(
+            CameraInfo, 'camera/camera_info',
+            lambda m: self.state.__setitem__(
+                'k', (np.array(m.k).reshape(3, 3), (m.width, m.height))), 1)
+        node.create_subscription(Image, 'camera/depth', lambda m: self.on_image('depth', m), 2)
+        node.create_subscription(Image, 'camera/rgb', lambda m: self.on_image('rgb', m), 2)
+
+    def on_truth(self, msg):        # only the camera's pose: its calibration
         for t in msg.transforms:
-            if t.child_frame_id == 'overhead_camera' and 'camera' not in state:
+            if t.child_frame_id == 'overhead_camera' and 'camera' not in self.state:
                 q, p = t.transform.rotation, t.transform.translation
-                state['camera'] = (rotation_matrix(q.x, q.y, q.z, q.w), np.array([p.x, p.y, p.z]))
+                self.state['camera'] = (rotation_matrix(q.x, q.y, q.z, q.w),
+                                        np.array([p.x, p.y, p.z]))
 
-    frames = {'rgb': {}, 'depth': {}}   # recent images by stamp, to pair a frame's two
-
-    def on_image(kind, msg):
+    def on_image(self, kind, msg):
         """
         Pair a frame's colour and depth images by their stamp, whichever comes first.
 
         Isaac sends the two in either order, so neither kind can wait on the latest of the other.
         """
+        frames = self.frames
         stamp = (msg.header.stamp.sec, msg.header.stamp.nanosec)
         frames[kind][stamp] = msg
         for images in frames.values():
             for old in sorted(images)[:-FRAMES_KEPT]:
                 del images[old]
         if stamp in frames['rgb'] and stamp in frames['depth']:
-            look(frames['rgb'].pop(stamp), frames['depth'].pop(stamp))
+            self.look(frames['rgb'].pop(stamp), frames['depth'].pop(stamp))
 
-    def look(msg, depth):
-        if 'camera' not in state or 'k' not in state:
+    def look(self, msg, depth):
+        """Find the cubes in a frame asked for, name them and publish them."""
+        if not self.should_look_at(msg):
             return
-        asked = state.get('asked')
+        self.state['asked'] = None
+        rgb = self.bridge.imgmsg_to_cv2(msg, 'rgb8')
+        intrinsics = self.scale_intrinsics_to(rgb)
+        cubes = self.tracker.update(find_cubes(
+            rgb, self.bridge.imgmsg_to_cv2(depth, '32FC1'), intrinsics, *self.state['camera']))
+        self.publish_cubes(cubes, msg.header.stamp)
+        self.set_size(IDLE_SIZE)                        # until the next look
+
+    def should_look_at(self, msg):
+        """Return whether the frame of colour image `msg` is one to look at."""
+        if 'camera' not in self.state or 'k' not in self.state:
+            return False
+        asked = self.state.get('asked')
         if asked is None or time.monotonic() < asked + FRESH_AFTER_S:
-            return                                      # only frames asked for: see the docstring
-        if (msg.width, msg.height) != LOOK_SIZE:
-            return                                      # the full size is on its way
-        state['asked'] = None
-        rgb = bridge.imgmsg_to_cv2(msg, 'rgb8')
-        k, info_size = state['k']
+            return False                                # only frames asked for: see the docstring
+        return (msg.width, msg.height) == LOOK_SIZE     # if not, the full size is on its way
+
+    def scale_intrinsics_to(self, rgb):
+        """Return the camera's intrinsics for the size of `rgb`, saying once if they differ."""
+        k, info_size = self.state['k']
         image_size = (rgb.shape[1], rgb.shape[0])
-        if image_size != info_size and not state.get('told'):
+        if image_size != info_size and not self.state.get('told'):
             print(f'cube_finder: images are {image_size[0]}x{image_size[1]}, camera_info says '
                   f'{info_size[0]}x{info_size[1]}: intrinsics scaled to the images', flush=True)
-            state['told'] = True
-        cubes = tracker.update(find_cubes(
-            rgb, bridge.imgmsg_to_cv2(depth, '32FC1'), scaled_intrinsics(k, info_size, image_size),
-            *state['camera']))
+            self.state['told'] = True
+        return scaled_intrinsics(k, info_size, image_size)
+
+    def publish_cubes(self, cubes, stamp):
+        """Publish the cubes seen, then the cubes known but out of sight."""
+        from tf2_msgs.msg import TFMessage
+
         shown = {cube.name for cube in cubes}
-        out_of_sight = [c for c in tracker.cubes.values() if c.name not in shown]
-        publisher.publish(TFMessage(transforms=[as_transform(c, msg.header.stamp) for c in cubes]))
+        out_of_sight = [c for c in self.tracker.cubes.values() if c.name not in shown]
+        self.publisher.publish(TFMessage(transforms=[as_transform(c, stamp) for c in cubes]))
         # Known but not seen now (covered, or half covered by a cube across two): for planning
         # around them, not as a fresh sighting.
-        remembered.publish(TFMessage(
-            transforms=[as_transform(c, msg.header.stamp) for c in out_of_sight]))
-        set_size(IDLE_SIZE)                             # until the next look
+        self.remembered.publish(TFMessage(
+            transforms=[as_transform(c, stamp) for c in out_of_sight]))
 
-    def on_moved(msg):
+    def on_moved(self, msg):
         for t in msg.transforms:
             p, q = t.transform.translation, t.transform.rotation
-            tracker.moved(t.child_frame_id, p.x, p.y, p.z,
-                          math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+            self.tracker.moved(t.child_frame_id, p.x, p.y, p.z,
+                               math.atan2(2 * (q.w * q.z + q.x * q.y),
+                                          1 - 2 * (q.y * q.y + q.z * q.z)))
 
-    size_pub = node.create_publisher(String, 'camera/size', 10)
+    def set_size(self, size):
+        from std_msgs.msg import String
 
-    def set_size(size):
-        size_pub.publish(String(data=f'{size[0]}x{size[1]}'))
+        self.size_pub.publish(String(data=f'{size[0]}x{size[1]}'))
 
-    def on_look_request(_):
-        state['asked'] = time.monotonic()
-        set_size(LOOK_SIZE)
+    def on_look_request(self, _):
+        self.state['asked'] = time.monotonic()
+        self.set_size(LOOK_SIZE)
 
-    node.create_subscription(Empty, 'look_request', on_look_request, 10)
-    # Said again every few seconds between looks: Isaac may start listening after this node.
-    node.create_timer(3.0, lambda: state.get('asked') is None and set_size(IDLE_SIZE))
-    # A new scene (setup_scene.py run again) without restarting MoveIt: forget the cubes.
-    node.create_subscription(Empty, 'reset_tracker', lambda m: tracker.reset(), 10)
-    node.create_subscription(TFMessage, 'cube_moved', on_moved, 10)
-    node.create_subscription(TFMessage, 'isaac_truth_tf', on_truth, 10)
-    node.create_subscription(
-        CameraInfo, 'camera/camera_info',
-        lambda m: state.__setitem__('k', (np.array(m.k).reshape(3, 3), (m.width, m.height))), 1)
-    node.create_subscription(Image, 'camera/depth', lambda m: on_image('depth', m), 2)
-    node.create_subscription(Image, 'camera/rgb', lambda m: on_image('rgb', m), 2)
-    rclpy.spin(node)
+
+def main():
+    import rclpy
+
+    rclpy.init()
+    finder = CubeFinder()
+    rclpy.spin(finder.node)
 
 
 def as_transform(cube, stamp):
