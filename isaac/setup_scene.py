@@ -26,7 +26,8 @@ It does nine things:
      fingers' 7.2 N, 5 mrad at 2 N (measured), enough to abort every move with a cube in hand. Made
      compliant (30 Hz) it bent nothing, but let the left finger push the cube 15 mm off centre; at
      200 Hz the wrist error came back. So the right finger gets a drive like the left one, and every
-     physics step copies the left finger's target to it. ROS still commands panda_finger_joint1.
+     physics step sets its target from the left finger's (see mirror_finger_targets). ROS still
+     commands panda_finger_joint1.
   6. The arm back at "ready" with the fingers open (see put_arm_at_ready). Start MoveIt after this.
   7. The table's true shape for collisions (see fit_table_collider).
   8. Link inertias PhysX works out from each link's mass and shape (see fit_link_inertia).
@@ -205,7 +206,16 @@ def drive_fingers_one_by_one(stage):
 
 def mirror_finger_targets():
     """
-    Before every physics step, give the right finger the left finger's position target.
+    Before every physics step, give the right finger the left finger's target, less their gap.
+
+    The real gripper drives both fingers from one motor: they are always equally open. Two drives
+    with one target are not: squeezing a cube that friction held to the one below, the pair
+    settled with one finger 37 mm out and the other 15 mm, the cube pushed 12 mm aside and tipped
+    4 degrees, about half the time on a tower by the robot's base. The right finger's target is
+    the left's plus how much further open the left finger is, so it follows the left finger's
+    opening: centred, that is the left's target and the squeeze is unchanged; off centre, it
+    backs off and the left finger pushes the cube back. Forces stay the drives' own (7.2 N at
+    most): no hard coupling to bend the wrist.
 
     Copied after the step, the right finger got a new target one step late: on release it still
     squeezed for that step while the left finger opened, and pushed the cube 0.9 mm sideways.
@@ -218,8 +228,10 @@ def mirror_finger_targets():
             state['arm'] = Articulation(ROBOT)
             names = list(state['arm'].dof_names)
             state['left'], state['right'] = names.index(LEFT), names.index(RIGHT)
+        left, right = state['left'], state['right']
         targets = state['arm'].get_dof_position_targets().numpy()
-        targets[0][state['right']] = targets[0][state['left']]
+        at = state['arm'].get_dof_positions().numpy()
+        targets[0][right] = targets[0][left] + (at[0][left] - at[0][right])
         state['arm'].set_dof_position_targets(targets)
 
     # Kept on builtins so a rerun replaces the old subscription instead of adding a second one.
@@ -379,8 +391,26 @@ def add_camera(stage):
     place.AddOrientOp().Set(Gf.Quatf(to_world.ExtractRotationQuat()))   # a USD camera looks down -z
 
 
+def drop_camera_renders(stage):
+    """
+    Delete the render products made for CAMERA by earlier runs; return how many.
+
+    Each run rebuilds the CameraRender node, and the new node makes a new render product; the
+    old ones stayed and were all rendered, every frame. After a day of runs, 36 of them held the
+    simulation at 0.084 of real time; deleted, it ran at 0.26. They are marked no_delete, so the
+    DeletePrims command left them: they are removed from the stage directly.
+    """
+    old = [prim.GetPath() for prim in stage.Traverse()
+           if prim.GetTypeName() == 'RenderProduct' and prim.GetRelationship('camera')
+           and CAMERA in [str(t) for t in prim.GetRelationship('camera').GetTargets()]]
+    for path in old:
+        stage.RemovePrim(path)
+    return len(old)
+
+
 def publish_camera():
     """Render the camera and publish colour, depth (m, along the view axis) and its intrinsics."""
+    drop_camera_renders(omni.usd.get_context().get_stage())
     frame = CAMERA.rsplit('/', 1)[-1]
     helpers = [('CameraRGB', 'rgb', 'camera/rgb'), ('CameraDepth', 'depth', 'camera/depth')]
     nodes = [('CameraRender', 'isaacsim.core.nodes.IsaacCreateRenderProduct'),
