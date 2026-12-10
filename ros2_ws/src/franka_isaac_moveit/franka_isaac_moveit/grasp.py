@@ -93,6 +93,20 @@ def overlap(cube, x, y, along, across, fingertip_z):
     return max(cuts)
 
 
+def body_cut(x, y, hand_yaw, fingertip_z, others):
+    """Return how deep (m) the hand's body at `hand_yaw` cuts into `others`; 0 if into none."""
+    along = (-math.sin(hand_yaw), math.cos(hand_yaw))
+    across = (math.cos(hand_yaw), math.sin(hand_yaw))
+    cuts = [0.0]
+    for cube in others:
+        if cube.z + CUBE_SIZE / 2 > fingertip_z + BODY_ABOVE_TIPS:
+            dx, dy = cube.x - x, cube.y - y
+            gap_across = abs(dx * across[0] + dy * across[1]) - reach(cube.yaw, across)
+            gap_along = abs(dx * along[0] + dy * along[1]) - reach(cube.yaw, along)
+            cuts.append(min(BODY_HALF_WIDTH - gap_across, BODY_HALF_LENGTH - gap_along))
+    return max(cuts)
+
+
 def reach(yaw, direction):
     """How far a cube turned by `yaw` reaches from its centre along `direction`: 25-35 mm."""
     angle = yaw - math.atan2(direction[1], direction[0])
@@ -111,8 +125,6 @@ FREE_AREA = ((0.33, 0.68), (-0.25, 0.25))   # m, x and y in panda_link0
 SPOT_STEP = 0.01                            # m between spots tried
 APART = 2 * CUBE_SIZE / 2 * math.sqrt(2) + MARGIN   # m: two cubes turned any way cannot touch
 TABLE_TIPS = 0.014                          # m: fingertips' height setting a cube on the table
-# m: a cube set on the table this far from a cube on another, the hand's body misses it either way
-TOWER_APART = BODY_HALF_LENGTH + CUBE_SIZE / 2 * math.sqrt(2) + MARGIN
 
 
 def free_spot(near, cubes, keep_off=(), keep_off_by=0.12):

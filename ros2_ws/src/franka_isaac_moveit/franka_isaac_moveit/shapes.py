@@ -18,11 +18,13 @@ a copy of where it believes they are. expected() says where each cube ends up, t
 by Isaac's truth once it is built.
 """
 import math
+from types import SimpleNamespace
 
 from franka_isaac_moveit import drawing
-from franka_isaac_moveit.grasp import TOWER_APART
+from franka_isaac_moveit.grasp import body_cut, ranked_yaws, TABLE_TIPS
 
 CUBE_SIZE = 0.05
+TABLE_CENTRE_Z = 0.0236  # m: a cube's centre lying on the table, in panda_link0
 GAP = 0.001             # m between neighbours: placing was within 1 mm in the pyramid
 STEP = CUBE_SIZE + GAP
 # m between the rows of `sort`. A cube set down in a row has the fingers across the row, reaching
@@ -150,9 +152,8 @@ def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0
     the shape must plan (no spot taken), and the cubes must stand `clear` of every spot, leaving
     the fingers room: first every cube, then, with no such place, only those not in the shape.
     Kept clear of the others only, a shape was put in among its own cubes still to be moved,
-    and the first of them boxed in the next. A cube on another (level 1 or more) stands higher
-    than the hand's body comes down beside a cube on the table, so the spots keep TOWER_APART
-    from it: 120 mm from a tower two high, the body knocked the tower over.
+    and the first of them boxed in the next. The hand's body must miss the stacked cubes as each
+    cube goes down (body_clear).
     """
     (x_low, x_high), (y_low, y_high) = area
     near = near or NEAR.get(kind, (0.50, 0.0))
@@ -162,8 +163,6 @@ def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0
     centres.sort(key=lambda c: math.dist(c, near))
     everyone = [xy[:2] for xy in cubes_now.values()]
     not_in_it = [xy[:2] for name, xy in cubes_now.items() if name not in cubes]
-    towers = [xyl[:2] for name, xyl in cubes_now.items()
-              if name not in cubes and len(xyl) > 2 and xyl[2] >= 1]
     for others in (everyone, not_in_it):
         for at in centres:
             spots = [xyl[:2] for xyl in expected(kind, cubes, at, along, height,
@@ -172,7 +171,7 @@ def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0
                 continue
             if any(math.dist(spot, other) < clear for spot in spots for other in others):
                 continue
-            if any(math.dist(spot, tower) < TOWER_APART for spot in spots for tower in towers):
+            if not body_clear(kind, cubes, at, along, cubes_now, height, grid):
                 continue
             try:
                 plan(kind, cubes, at, along, cubes_now, height=height, grid=grid)
@@ -180,6 +179,38 @@ def free_place(kind, cubes, along, cubes_now, near=None, area=((0.33, 0.68), (-0
                 continue
             return at
     return None
+
+
+def body_clear(kind, cubes, at, along, cubes_now, height=None, grid=None):
+    """
+    Return whether the hand's body misses every stacked cube as each cube of the shape goes down.
+
+    Cube by cube in the shape's order, the hand turns as pick_place turns it (the first of
+    grasp.ranked_yaws, with the cubes already down and every other cube in the way). Kept 144 mm
+    from every stacked cube instead, a tree seven cells wide found no place between the
+    palette's rows; at 120 mm from a tower two high, a pyramid's second base cube, set down with
+    the fingers across the row, turned the body into the tower and knocked it over.
+    """
+    def cube(x, y, level):
+        return SimpleNamespace(x=x, y=y, z=TABLE_CENTRE_Z + level * CUBE_SIZE, yaw=0.0)
+
+    others = {name: cube(*xyl[:2], xyl[2] if len(xyl) > 2 else 0)
+              for name, xyl in cubes_now.items() if name not in cubes}
+    stacked = [c for c in others.values() if c.z > TABLE_CENTRE_Z + CUBE_SIZE / 2]
+    down = {}
+    for name, goal in layout(kind, cubes, at, along, height, grid).items():
+        if isinstance(goal, list):
+            under = [down.get(n) or others[n] for n in goal]
+            x, y = centre((c.x, c.y) for c in under)
+            level = round((max(c.z for c in under) - TABLE_CENTRE_Z) / CUBE_SIZE) + 1
+        else:
+            (x, y), level = goal[:2], 0
+        tips = TABLE_TIPS + level * CUBE_SIZE
+        yaw = ranked_yaws(x, y, 0.0, tips, list(others.values()) + list(down.values()))[0][0]
+        if body_cut(x, y, yaw, tips, stacked) > 0:
+            return False
+        down[name] = cube(x, y, level)
+    return True
 
 
 def layout(kind, cubes, at, along='y', height=None, grid=None):

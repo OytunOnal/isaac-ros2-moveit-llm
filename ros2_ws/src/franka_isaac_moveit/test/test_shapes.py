@@ -156,8 +156,7 @@ def test_a_free_place_keeps_the_hand_s_body_clear_of_towers():
            'red_1': (0.62, -0.18, 0), 'red_2': (0.55, 0.15, 0), 'red_3': (0.62, 0.18, 0)}
     reds = ['red_1', 'red_2', 'red_3']
     at = free_place('pyramid', reds, 'y', now, near=(0.50, 0.0))
-    assert all(math.dist(spot[:2], (0.38, 0.0)) >= 0.14
-               for spot in expected('pyramid', reds, at, 'y').values())
+    assert at != (0.50, 0.0) and shapes.body_clear('pyramid', reds, at, 'y', now)
 
 
 def test_towers_by_colour_stand_where_they_do_whatever_order_the_colours_come_in():
@@ -172,3 +171,31 @@ def test_towers_by_colour_stand_where_they_do_whatever_order_the_colours_come_in
               for cubes in (reds_first, blues_first)}
     assert places == {(0.38, 0.0)}
     assert shapes.by_side(blues_first, now)[:3] == ['red_1', 'red_2', 'red_3']
+
+
+def palette():
+    """isaac/setup_scene.py's palette: rows of cubes along both sides, every other one stacked."""
+    spots = ([(0.34 + i * 0.0567, side * 0.25, 0) for side in (-1, 1) for i in range(7)]
+             + [(0.34 + i * 0.0567, side * 0.25, 1) for side in (-1, 1) for i in (1, 3, 5)])
+    names = [f'{c}_{n}' for n in range(1, 6) for c in ('red', 'blue', 'green', 'yellow')]
+    return dict(zip(names, spots))
+
+
+def test_a_drawing_fits_between_the_palette_rows_with_the_hand_turned_clear_of_them():
+    # Kept 144 mm from every stacked cube, a tree seven cells wide found no place between the
+    # palette's rows, 0.5 m apart. Set down with the hand turned across the rows, its body
+    # misses them.
+    now = palette()
+    tree = ['...Y...', '..G.G..', '.G.R.G.', 'RYBBBYR', '...R...']
+    cubes = shapes.drawing_cubes(tree, now)
+    assert free_place('drawing', cubes, 'y', now, grid=tree) is not None
+
+
+def test_the_hand_body_clear_is_judged_on_the_yaw_each_cube_will_be_set_down_at():
+    # The pyramid's second base cube, set beside the first, must be put down with the fingers
+    # across the row; that turns the body towards a tower 120 mm off, which it knocked over.
+    now = {'blue_1': (0.38, 0.0, 0), 'blue_2': (0.38, 0.0, 1),
+           'red_1': (0.62, -0.18, 0), 'red_2': (0.55, 0.15, 0), 'red_3': (0.62, 0.18, 0)}
+    reds = ['red_1', 'red_2', 'red_3']
+    assert not shapes.body_clear('pyramid', reds, (0.50, 0.0), 'y', now)
+    assert shapes.body_clear('pyramid', reds, (0.56, 0.0), 'y', now)

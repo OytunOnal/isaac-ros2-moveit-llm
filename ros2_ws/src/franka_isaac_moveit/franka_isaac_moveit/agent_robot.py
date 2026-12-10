@@ -50,6 +50,7 @@ class RobotTable:
         self.task, self.truth, self.record = task, truth, record
         self.count = 0
         self.stop = lambda: False   # true: the user stopped the robot, between two cubes
+        self.started = lambda: None  # told when a shape's or a picture's plan has passed
         self.frame = None           # the latest colour image and when it came (monotonic)
         task.arm.node.create_subscription(
             Image, 'camera/rgb', lambda msg: setattr(self, 'frame', (msg, time.monotonic())), 2)
@@ -114,7 +115,7 @@ class RobotTable:
                                along='y', height=0, where='given' if at else 'free')
         before = dict(now_of(self.task))
         built, results, spots, why = build_shape(self.task, self.truth, args, self.record,
-                                                 self.stop)
+                                                 self.stop, self.started)
         # Where each cube laid came from, level too, in the order laid: clear() puts them back
         # in reverse, one taken off a stack back onto it.
         self.last_picture = [(r.cube, before[r.cube]) for r in results
@@ -161,7 +162,7 @@ class RobotTable:
                                along=along, height=height or 0,
                                where='given' if at else 'free')
         built, results, spots, why = build_shape(self.task, self.truth, args, self.record,
-                                                 self.stop)
+                                                 self.stop, self.started)
         self.record({'shape': shape, 'cubes': cubes, 'built_by_truth': built, 'spots': spots})
         if why:
             return why

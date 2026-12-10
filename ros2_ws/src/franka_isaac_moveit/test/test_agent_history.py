@@ -102,3 +102,26 @@ def test_old_images_become_text():
         {'type': 'tool_result', 'tool_use_id': 'a', 'content': image}]}]
     agent.forget_images(history)
     assert history[0]['content'][0]['content'] == 'an image of the table, from earlier'
+
+
+class Drawer:
+    """A table whose draw refuses a picture with five green cubes, and draws any other."""
+
+    started = None
+
+    def draw(self, picture, at):
+        if ''.join(picture).count('G') > 4:
+            return 'cannot draw it: the picture needs 5 green (there are 4)'
+        self.started()                  # the plan passed: the robot starts moving
+        return 'done: a picture of 3 cubes at (0.5, 0.0)'
+
+
+def test_a_drawing_is_announced_once_the_plan_passes_not_for_each_try():
+    # The panel showed "drawing a picture of 14 cubes" three times: two tries had been refused
+    # before the robot moved.
+    client = ScriptedClient([[tool_use('a', 'draw', picture=['GGGGG'])],
+                             [tool_use('b', 'draw', picture=['GGR'])], [text('Done.')]])
+    told = []
+    agent.run('draw', Drawer(), client=client, log=lambda _: 0,
+              starting=lambda name, arguments: told.append(arguments['picture']))
+    assert told == [['GGR']]

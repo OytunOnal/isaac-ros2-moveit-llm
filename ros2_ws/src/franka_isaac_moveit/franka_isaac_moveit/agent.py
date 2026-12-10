@@ -189,7 +189,12 @@ def run(command, table, model=MODEL, log=print, client=None, history=None,
                           f'({failed_why[key]}): change something, or stop and say why')
                 failed[key] += 1
             else:
-                starting(name, arguments)
+                # A shape or a picture is told of once its plan passes and the robot moves: told
+                # at the call, the panel listed every try the plan refused.
+                if name in ('build', 'draw') and hasattr(table, 'started'):
+                    table.started = lambda n=name, a=arguments: starting(n, a)
+                else:
+                    starting(name, arguments)
                 result = carry_out(table, name, arguments)
                 if isinstance(result, bytes):
                     pass

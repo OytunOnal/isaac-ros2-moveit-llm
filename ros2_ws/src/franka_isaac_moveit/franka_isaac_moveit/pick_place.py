@@ -754,7 +754,7 @@ def plan_shape(task: PickPlace, args):
 
 
 def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
-                stop=lambda: False):
+                stop=lambda: False, planned=lambda: None):
     """
     Plan the shape, build it cube by cube, and judge it; return (built, results, spots, why).
 
@@ -762,12 +762,14 @@ def build_shape(task: PickPlace, truth: Truth, args, record=lambda result: None,
     stops at the first task that fails (`why`: its reason, as the robot knows it), or when `stop`
     turns true between two cubes (the user stopped the robot). `built` and
     `spots` are by Isaac's truth, for the record; each task's result goes to `record` as it ends.
+    `planned` is called once the plan has passed, before the first cube moves.
     """
     try:
-        planned = plan_shape(task, args)
+        tasks = plan_shape(task, args)
     except ShapeError as error:
         return False, [], [], f'cannot build the {args.shape}: {error}'
-    jobs = [Task(**entry) for entry in planned]
+    planned()
+    jobs = [Task(**entry) for entry in tasks]
     grid = getattr(args, 'grid', None)
     final = expected(args.shape, args.cubes.split(','), args.to, args.along, args.height, grid)
     task.reserved = [spot[:2] for spot in final.values()]
