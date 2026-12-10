@@ -391,26 +391,21 @@ def add_camera(stage):
     place.AddOrientOp().Set(Gf.Quatf(to_world.ExtractRotationQuat()))   # a USD camera looks down -z
 
 
-def drop_camera_renders(stage):
-    """
-    Delete the render products made for CAMERA by earlier runs; return how many.
-
-    Each run rebuilds the CameraRender node, and the new node makes a new render product; the
-    old ones stayed and were all rendered, every frame. After a day of runs, 36 of them held the
-    simulation at 0.084 of real time; deleted, it ran at 0.26. They are marked no_delete, so the
-    DeletePrims command left them: they are removed from the stage directly.
-    """
-    old = [prim.GetPath() for prim in stage.Traverse()
-           if prim.GetTypeName() == 'RenderProduct' and prim.GetRelationship('camera')
-           and CAMERA in [str(t) for t in prim.GetRelationship('camera').GetTargets()]]
-    for path in old:
-        stage.RemovePrim(path)
-    return len(old)
-
-
 def publish_camera():
-    """Render the camera and publish colour, depth (m, along the view axis) and its intrinsics."""
-    drop_camera_renders(omni.usd.get_context().get_stage())
+    """
+    Render the camera and publish colour, depth (m, along the view axis) and its intrinsics.
+
+    Made once and kept: rebuilt on every run, each new CameraRender node made a new render
+    product and the old ones stayed, all rendered every frame; 36 of them held the simulation at
+    0.084 of real time. Deleting the old products' prims did not help: the renderer kept them
+    cached, reported them invalid every frame, and Isaac crashed. On a later run only the size is
+    set again.
+    """
+    if og.get_node_by_path(f'{GRAPH}/CameraRender') is not None:
+        for name, value in (('width', CAMERA_IMAGE[0]), ('height', CAMERA_IMAGE[1])):
+            og.Controller.set(og.Controller.attribute(f'{GRAPH}/CameraRender.inputs:{name}'),
+                              value)
+        return
     frame = CAMERA.rsplit('/', 1)[-1]
     helpers = [('CameraRGB', 'rgb', 'camera/rgb'), ('CameraDepth', 'depth', 'camera/depth')]
     nodes = [('CameraRender', 'isaacsim.core.nodes.IsaacCreateRenderProduct'),
